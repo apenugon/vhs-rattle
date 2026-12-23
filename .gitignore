@@ -1,0 +1,17 @@
+target/
+.mypy_cache/
+MODULE.bazel
+MODULE.bazel.lock
+BUILD.bazel
+REPO.bazel
+.bazelrc
+.bazelversion
+crates/*/target/
+crates/*/BUILD.bazel
+crates/*/MODULE.bazel
+crates/*/MODULE.bazel.lock
+crates/*/REPO.bazel
+crates/*/.bazelrc
+crates/*/.bazelversion
+docs/img/*.svg
+*.tmp

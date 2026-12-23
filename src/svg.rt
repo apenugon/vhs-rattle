@@ -1,0 +1,233 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Animated SVG output for `vhs_rattle`: each GIF frame becomes an
+//! `<image>` element (base64-encoded PNG keyframes) cycled with SMIL
+//! `<set>`/`<animate>` timing, wrapped in a crisp standalone SVG document.
+
+use std::vec::Vec;
+
+use crate::png::encode_png;
+use crate::render::Fb;
+use crate::theme::Theme;
+use crate::util::{push_bytes, push_u32};
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Base64-encode bytes into `out`.
+#[partial]
+pub fn base64_encode(out: &mut Vec<u8>, data: &[u8])
+{
+    let mut i: usize = 0;
+    let data_len = data.len();
+    while i.saturating_add(3) <= data_len {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
+        out.push(B64[(n >> 18) as usize & 63]);
+        out.push(B64[(n >> 12) as usize & 63]);
+        out.push(B64[(n >> 6) as usize & 63]);
+        out.push(B64[n as usize & 63]);
+        i = i + 3;
+    }
+    let rem = if i >= data.len() { 0 } else { data.len() - i };
+    if rem == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(B64[(n >> 18) as usize & 63]);
+        out.push(B64[(n >> 12) as usize & 63]);
+        out.push(b'=');
+        out.push(b'=');
+    } else if rem == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(B64[(n >> 18) as usize & 63]);
+        out.push(B64[(n >> 12) as usize & 63]);
+        out.push(B64[(n >> 6) as usize & 63]);
+        out.push(b'=');
+    }
+}
+
+/// Hex-escape a byte for SVG attribute safety.
+#[partial]
+fn push_hex_esc(out: &mut Vec<u8>, b: u8) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push(b'%');
+    out.push(HEX[(b >> 4) as usize & 15]);
+    out.push(HEX[(b & 15) as usize]);
+}
+
+/// Percent-encode a UTF-8 title for safe embedding in SVG text.
+#[partial]
+pub fn svg_escape_text(out: &mut Vec<u8>, s: &[u8]) {
+    let mut i: usize = 0;
+    while i < s.len() {
+        let b = s[i];
+        if b == b'<' || b == b'>' || b == b'&' || b == b'"' || b == b'\'' {
+            if b == b'<' {
+                push_bytes(out, b"&lt;");
+            } else if b == b'>' {
+                push_bytes(out, b"&gt;");
+            } else if b == b'&' {
+                push_bytes(out, b"&amp;");
+            } else if b == b'"' {
+                push_bytes(out, b"&quot;");
+            } else {
+                push_hex_esc(out, b);
+            }
+        } else {
+            out.push(b);
+        }
+        i = i + 1;
+    }
+}
+
+/// Encode frames as an animated SVG document. `frame_ms` is the per-frame
+/// display time in milliseconds.
+#[partial]
+pub fn encode_svg(frames: &[&Fb], width: usize, height: usize, frame_ms: u32, title: &[u8], theme_name: &[u8]) -> Vec<u8>
+{
+    let mut out: Vec<u8> = Vec::new();
+
+    push_bytes(&mut out, b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    push_bytes(&mut out, b"<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+    let w32 = crate::render::u32_bound(width);
+    let h32 = crate::render::u32_bound(height);
+    push_bytes(&mut out, b" width=\"");
+    push_u32(&mut out, w32);
+    push_bytes(&mut out, b"\" height=\"");
+    push_u32(&mut out, h32);
+    push_bytes(&mut out, b"\" viewBox=\"0 0 ");
+    push_u32(&mut out, w32);
+    push_bytes(&mut out, b" ");
+    push_u32(&mut out, h32);
+    push_bytes(&mut out, b"\">\n");
+
+    // metadata
+    push_bytes(&mut out, b"  <title>");
+    svg_escape_text(&mut out, title);
+    push_bytes(&mut out, b"</title>\n");
+    push_bytes(&mut out, b"  <desc>vhs-rattle animated SVG (theme: ");
+    push_bytes(&mut out, theme_name);
+    push_bytes(&mut out, b")</desc>\n");
+
+    let n = frames.len();
+    let frame_dur = if frame_ms == 0 { 100 } else { frame_ms };
+    // Saturating u64 math: no intermediate can wrap 2^64.
+    let total_ms = (frame_dur as u64).saturating_mul(n as u64);
+
+    let mut f: usize = 0;
+    while f < n {
+        let fb = frames[f];
+        let png = encode_png(fb);
+        let mut b64: Vec<u8> = Vec::new();
+        base64_encode(&mut b64, png.as_slice());
+
+        let begin_ms = (f as u64).saturating_mul(frame_dur as u64);
+
+        push_bytes(&mut out, b"  <image");
+        push_bytes(&mut out, b" xlink:href=\"data:image/png;base64,");
+        push_bytes(&mut out, b64.as_slice());
+        push_bytes(&mut out, b"\"");
+        push_bytes(&mut out, b" width=\"");
+        push_u32(&mut out, crate::render::u32_bound(fb.width));
+        push_bytes(&mut out, b"\" height=\"");
+        push_u32(&mut out, crate::render::u32_bound(fb.height));
+        push_bytes(&mut out, b"\"");
+
+        if n == 1 {
+            push_bytes(&mut out, b"/>");
+        } else {
+            // visible only during its time slot: SMIL visibility animation
+            push_bytes(&mut out, b">\n");
+            push_bytes(&mut out, b"    <animate attributeName=\"visibility\"");
+            push_bytes(&mut out, b" values=\"visible;visible\"");
+            push_bytes(&mut out, b" keyTimes=\"0;1\"");
+            push_bytes(&mut out, b" dur=\"");
+            push_ms_attr(&mut out, frame_dur);
+            push_bytes(&mut out, b"\" begin=\"");
+            push_ms_attr(&mut out, crate::render::u32_bound(begin_ms as usize));
+            push_bytes(&mut out, b"\" repeatCount=\"", );
+            push_bytes(&mut out, b"1\"/>\n");
+            // hide outside the slot
+            push_bytes(&mut out, b"    <set attributeName=\"visibility\" to=\"hidden\" begin=\"");
+            push_ms_attr(&mut out, crate::render::u32_bound(begin_ms.saturating_add(frame_dur as u64) as usize));
+            push_bytes(&mut out, b"\"/>\n");
+            push_bytes(&mut out, b"  </image>\n");
+        }
+        f = f + 1;
+    }
+
+    push_bytes(&mut out, b"</svg>\n");
+    out
+}
+
+/// Push an integer millisecond count as a decimal (ms suffix stripped —
+/// attribute values are plain integers).
+#[partial]
+fn push_ms_attr(out: &mut Vec<u8>, ms: u32) {
+    push_u32(out, ms);
+}
+
+// ===== SVG ENCODER TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_base64_known_vectors() {
+    let mut out: Vec<u8> = Vec::new();
+    base64_encode(&mut out, b"Man");
+    assert_eq!(out.as_slice(), b"TWFu");
+    out = Vec::new();
+    base64_encode(&mut out, b"Man!");
+    assert_eq!(out.len(), 8); // 4 chars + padding
+    out = Vec::new();
+    base64_encode(&mut out, b"he");
+    assert_eq!(out.len(), 4); // 3 chars + '='
+    out = Vec::new();
+    base64_encode(&mut out, b"hello");
+    // "hello" -> "aGVsbG8="
+    assert_eq!(out.len(), 8);
+    out = Vec::new();
+    base64_encode(&mut out, &[]);
+    assert_eq!(out.len(), 0);
+}
+
+#[test]
+#[unconfined]
+pub fn test_svg_structure() {
+    let mut fb = crate::render::fb_new(8, 8);
+    let frames = [&fb];
+    let svg = encode_svg(frames.as_slice(), 8, 8, 100, b"test<title>", b"dracula");
+    assert!(svg.len() >= 2);
+    // starts with XML declaration
+    assert_eq!(svg[0], b'<');
+    assert_eq!(svg[1], b'?');
+    // escaped title
+    assert!(contains_sub(&svg, b"test&lt;title&gt;"));
+    // ends with </svg>
+    assert!(contains_sub(&svg, b"</svg>"));
+    assert!(contains_sub(&svg, b"data:image/png;base64,"));
+}
+
+#[partial]
+fn contains_sub(hay: &[u8], needle: &[u8]) -> bool
+{
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let hay_len = hay.len();
+    let needle_len = needle.len();
+    while i.saturating_add(needle_len) <= hay_len {
+        let mut j: usize = 0;
+        let mut ok = true;
+        while j < needle_len {
+            if hay[i.saturating_add(j)] != needle[j] {
+                ok = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if ok {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}

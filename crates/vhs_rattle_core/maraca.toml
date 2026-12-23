@@ -1,0 +1,10 @@
+[seed]
+name = "vhs_rattle_core"
+version = "0.1.0"
+edition = "2026"
+description = "Formally verified core for vhs-rattle (zero-Chromium .tape demo compositor): VT100 grid cursor clamping, framebuffer pixel bounds, alpha channel blending, GIF canvas/delay/LZW/palette guards, window chrome bounds, SGR color guards, zoom clamping."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/vhs-rattle"
+keywords = ["terminal", "vt100", "gif", "lzw", "palette", "verified"]
+
+[dependencies]

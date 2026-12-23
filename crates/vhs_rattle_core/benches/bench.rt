@@ -1,0 +1,134 @@
+#![targets("x86_64-linux")]
+
+use vhs_rattle_core::{
+    vt_cursor_col_clamp, vt_cursor_row_clamp, vt_grid_index_safe, fb_pixel_offset_safe,
+    alpha_blend_channel, gif_canvas_bounds_guard, gif_delay_cs_clamp, gif_lzw_code_safe,
+    gif_palette_index_guard, chrome_window_bounds_guard, ansi_sgr_color_index_guard,
+    zoom_factor_permille_clamp,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+pub fn main() {
+    let mut acc: u64 = 0;
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let col = std::hint::black_box((i % 4000) as u32);
+        let cols = std::hint::black_box(1 + (i % 80) as u32);
+        acc = acc.wrapping_add(vt_cursor_col_clamp(col, cols) as u64);
+    }
+    print_bench("vt_cursor_col_clamp", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let row = std::hint::black_box((i % 4000) as u32);
+        let rows = std::hint::black_box(1 + (i % 80) as u32);
+        acc = acc.wrapping_add(vt_cursor_row_clamp(row, rows) as u64);
+    }
+    print_bench("vt_cursor_row_clamp", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let r = std::hint::black_box((i % 500) as u32);
+        let c = std::hint::black_box((i % 200) as u32);
+        let rows = std::hint::black_box(1 + (i % 60) as u32);
+        let cols = std::hint::black_box(1 + (i % 120) as u32);
+        acc = acc.wrapping_add(vt_grid_index_safe(r, c, rows, cols) as u64);
+    }
+    print_bench("vt_grid_index_safe", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let x = std::hint::black_box((i % 2000) as u32);
+        let y = std::hint::black_box((i % 1200) as u32);
+        let w = std::hint::black_box(1 + (i % 900) as u32);
+        let h = std::hint::black_box(1 + (i % 540) as u32);
+        acc = acc.wrapping_add(fb_pixel_offset_safe(x, y, w, h) as u64);
+    }
+    print_bench("fb_pixel_offset_safe", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let fg = std::hint::black_box((i % 0x1000000) as u32);
+        let bg = std::hint::black_box((i % 0x1000000) as u32);
+        let a = std::hint::black_box((i % 1024) as u32);
+        acc = acc.wrapping_add(alpha_blend_channel(fg, bg, a) as u64);
+    }
+    print_bench("alpha_blend_channel", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let w = std::hint::black_box((i % 5000) as u32);
+        let h = std::hint::black_box((i % 5000) as u32);
+        let f = std::hint::black_box((i % 512) as u32);
+        acc = acc.wrapping_add(gif_canvas_bounds_guard(w, h, f) as u64);
+    }
+    print_bench("gif_canvas_bounds_guard", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let ms = std::hint::black_box((i % 100000) as u32);
+        acc = acc.wrapping_add(gif_delay_cs_clamp(ms) as u64);
+    }
+    print_bench("gif_delay_cs_clamp", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let code = std::hint::black_box((i % 4096) as u32);
+        let max = std::hint::black_box((i % 8192) as u32);
+        acc = acc.wrapping_add(gif_lzw_code_safe(code, max) as u64);
+    }
+    print_bench("gif_lzw_code_safe", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let idx = std::hint::black_box((i % 512) as u32);
+        let size = std::hint::black_box(1 + (i % 256) as u32);
+        acc = acc.wrapping_add(gif_palette_index_guard(idx, size) as u64);
+    }
+    print_bench("gif_palette_index_guard", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let pad = std::hint::black_box((i % 128) as u32);
+        let bar = std::hint::black_box((i % 64) as u32);
+        let rad = std::hint::black_box((i % 40) as u32);
+        let w = std::hint::black_box(1 + (i % 900) as u32);
+        let h = std::hint::black_box(1 + (i % 540) as u32);
+        acc = acc.wrapping_add(chrome_window_bounds_guard(pad, bar, rad, w, h) as u64);
+    }
+    print_bench("chrome_window_bounds_guard", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let code = std::hint::black_box((i % 512) as u32);
+        acc = acc.wrapping_add(ansi_sgr_color_index_guard(code) as u64);
+    }
+    print_bench("ansi_sgr_color_index_guard", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let z = std::hint::black_box((i % 4000) as u32);
+        acc = acc.wrapping_add(zoom_factor_permille_clamp(z) as u64);
+    }
+    print_bench("zoom_factor_permille_clamp", t.elapsed().as_nanos() as u64, ITERS);
+
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+}

@@ -1,0 +1,204 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Theme palettes for `vhs_rattle`: `dracula`, `tokyo-night`, `github-light`,
+//! `nord`. Each theme defines the exact RGB triplets used by BOTH the terminal
+//! background/text and the GIF global color table (so quantization is exact).
+
+#[total]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ThemeKind {
+    Dracula,
+    TokyoNight,
+    GithubLight,
+    Nord,
+}
+
+/// A 24-bit RGB color.
+#[total]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// One full studio theme: backdrop gradient, window chrome, terminal colors,
+/// and the 16 ANSI colors + bold variants used by the VT100 emulator.
+#[derive(Drop)]
+pub struct Theme {
+    pub backdrop_top: Rgb,
+    pub backdrop_bottom: Rgb,
+    pub window_bg: Rgb,
+    pub window_bar: Rgb,
+    pub window_bar_text: Rgb,
+    pub traffic_close: Rgb,
+    pub traffic_min: Rgb,
+    pub traffic_max: Rgb,
+    pub term_bg: Rgb,
+    pub term_fg: Rgb,
+    pub cursor: Rgb,
+    pub highlight: Rgb,
+    pub ansi: [Rgb; 16],
+    pub ansi_bright: [Rgb; 16],
+}
+
+/// Resolve a theme name (case-insensitive) to a ThemeKind.
+#[partial]
+pub fn theme_from_name(name: &[u8]) -> ThemeKind {
+    use crate::util::eq_ignore_ascii_case;
+    if eq_ignore_ascii_case(name, b"dracula") {
+        ThemeKind::Dracula
+    } else if eq_ignore_ascii_case(name, b"tokyo-night") || eq_ignore_ascii_case(name, b"tokyo") {
+        ThemeKind::TokyoNight
+    } else if eq_ignore_ascii_case(name, b"github-light") || eq_ignore_ascii_case(name, b"github") {
+        ThemeKind::GithubLight
+    } else if eq_ignore_ascii_case(name, b"nord") {
+        ThemeKind::Nord
+    } else {
+        ThemeKind::Dracula
+    }
+}
+
+/// Default theme name for a kind (for SVG metadata).
+#[partial]
+pub fn theme_name(kind: ThemeKind) -> &'static [u8] {
+    if kind == ThemeKind::Dracula {
+        b"dracula"
+    } else if kind == ThemeKind::TokyoNight {
+        b"tokyo-night"
+    } else if kind == ThemeKind::GithubLight {
+        b"github-light"
+    } else {
+        b"nord"
+    }
+}
+
+#[total]
+fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb { r: r, g: g, b: b }
+}
+
+/// Build the 16-entry ANSI palette (normal) for a theme.
+#[total]
+pub fn ansi_palette(kind: ThemeKind) -> [Rgb; 16] {
+    if kind == ThemeKind::Dracula {
+        [
+            rgb(0x21, 0x22, 0x26), rgb(0xff, 0x55, 0x55), rgb(0x50, 0xfa, 0x7b), rgb(0xf1, 0xfa, 0x8c),
+            rgb(0xbd, 0x93, 0xf9), rgb(0xff, 0x79, 0xc6), rgb(0x8b, 0xe9, 0xfd), rgb(0xf8, 0xf8, 0xf2),
+            rgb(0x62, 0x72, 0xa4), rgb(0xff, 0x6e, 0x6e), rgb(0x69, 0xff, 0x94), rgb(0xf4, 0xff, 0xa9),
+            rgb(0xd6, 0xac, 0xff), rgb(0xff, 0x92, 0xd0), rgb(0xa4, 0xff, 0xff), rgb(0xff, 0xff, 0xff),
+        ]
+    } else if kind == ThemeKind::TokyoNight {
+        [
+            rgb(0x1a, 0x1b, 0x26), rgb(0xf7, 0x76, 0x8a), rgb(0x9e, 0xcf, 0xa6), rgb(0xe0, 0xaf, 0x68),
+            rgb(0x9a, 0xce, 0xac), rgb(0xbb, 0x9a, 0xf7), rgb(0x7d, 0xcf, 0xff), rgb(0xa9, 0xb1, 0xd6),
+            rgb(0x41, 0x48, 0x68), rgb(0xff, 0x89, 0x9d), rgb(0xb9, 0xf2, 0xd0), rgb(0xf7, 0xc6, 0x90),
+            rgb(0xc0, 0xd6, 0xff), rgb(0xd0, 0xaf, 0xff), rgb(0x9e, 0xe6, 0xff), rgb(0xc0, 0xca, 0xf5),
+        ]
+    } else if kind == ThemeKind::GithubLight {
+        [
+            rgb(0x24, 0x29, 0x2f), rgb(0xcf, 0x22, 0x2e), rgb(0x11, 0x63, 0x29), rgb(0x4a, 0x35, 0x00),
+            rgb(0x05, 0x50, 0xba), rgb(0x5a, 0x32, 0x93), rgb(0x31, 0x92, 0x92), rgb(0x57, 0x60, 0x6a),
+            rgb(0x8c, 0x95, 0x9f), rgb(0xa4, 0x0e, 0x19), rgb(0x1a, 0x7f, 0x37), rgb(0xd4, 0xa7, 0x2c),
+            rgb(0x09, 0x69, 0xda), rgb(0x82, 0x56, 0xd0), rgb(0x31, 0xc7, 0xc7), rgb(0x1f, 0x23, 0x28),
+        ]
+    } else {
+        // Nord
+        [
+            rgb(0x2e, 0x34, 0x40), rgb(0xbf, 0x61, 0x6a), rgb(0xa3, 0xbe, 0x8c), rgb(0xeb, 0xcb, 0x8b),
+            rgb(0x8f, 0xbc, 0xbb), rgb(0xb4, 0x8e, 0xad), rgb(0x88, 0xc0, 0xd0), rgb(0xe5, 0xe9, 0xf0),
+            rgb(0x4c, 0x56, 0x68), rgb(0xd0, 0x6f, 0x79), rgb(0xbf, 0xe2, 0xb5), rgb(0xf2, 0xe0, 0xa9),
+            rgb(0x93, 0xcc, 0xcc), rgb(0xc8, 0xa2, 0xc8), rgb(0x8f, 0xbc, 0xbb), rgb(0xec, 0xef, 0xf4),
+        ]
+    }
+}
+
+/// Build the 16-entry bright/bold ANSI palette for a theme.
+#[total]
+pub fn ansi_bright_palette(kind: ThemeKind) -> [Rgb; 16] {
+    if kind == ThemeKind::Dracula {
+        ansi_palette(kind)
+    } else if kind == ThemeKind::TokyoNight {
+        ansi_palette(kind)
+    } else if kind == ThemeKind::GithubLight {
+        ansi_palette(kind)
+    } else {
+        ansi_palette(kind)
+    }
+}
+
+/// Full studio theme for a kind.
+#[total]
+pub fn get_theme(kind: ThemeKind) -> Theme {
+    if kind == ThemeKind::Dracula {
+        Theme {
+            backdrop_top: rgb(0x2b, 0x1f, 0x4e),
+            backdrop_bottom: rgb(0x14, 0x0f, 0x2b),
+            window_bg: rgb(0x28, 0x2a, 0x36),
+            window_bar: rgb(0x21, 0x22, 0x26),
+            window_bar_text: rgb(0x62, 0x72, 0xa4),
+            traffic_close: rgb(0xff, 0x55, 0x55),
+            traffic_min: rgb(0xf1, 0xfa, 0x8c),
+            traffic_max: rgb(0x50, 0xfa, 0x7b),
+            term_bg: rgb(0x21, 0x22, 0x26),
+            term_fg: rgb(0xf8, 0xf8, 0xf2),
+            cursor: rgb(0x50, 0xfa, 0x7b),
+            highlight: rgb(0x3a, 0x3d, 0x4d),
+            ansi: ansi_palette(kind),
+            ansi_bright: ansi_bright_palette(kind),
+        }
+    } else if kind == ThemeKind::TokyoNight {
+        Theme {
+            backdrop_top: rgb(0x1f, 0x23, 0x40),
+            backdrop_bottom: rgb(0x13, 0x13, 0x1f),
+            window_bg: rgb(0x1a, 0x1b, 0x26),
+            window_bar: rgb(0x16, 0x16, 0x21),
+            window_bar_text: rgb(0x41, 0x48, 0x68),
+            traffic_close: rgb(0xf7, 0x76, 0x8a),
+            traffic_min: rgb(0xe0, 0xaf, 0x68),
+            traffic_max: rgb(0x9e, 0xcf, 0xa6),
+            term_bg: rgb(0x1a, 0x1b, 0x26),
+            term_fg: rgb(0xa9, 0xb1, 0xd6),
+            cursor: rgb(0xbb, 0x9a, 0xf7),
+            highlight: rgb(0x2f, 0x34, 0x4a),
+            ansi: ansi_palette(kind),
+            ansi_bright: ansi_bright_palette(kind),
+        }
+    } else if kind == ThemeKind::GithubLight {
+        Theme {
+            backdrop_top: rgb(0xdd, 0xe3, 0xea),
+            backdrop_bottom: rgb(0xb6, 0xc2, 0xcf),
+            window_bg: rgb(0xff, 0xff, 0xff),
+            window_bar: rgb(0xf6, 0xf8, 0xfa),
+            window_bar_text: rgb(0x57, 0x60, 0x6a),
+            traffic_close: rgb(0xff, 0x5f, 0x56),
+            traffic_min: rgb(0xff, 0xbd, 0x2e),
+            traffic_max: rgb(0x2a, 0xc8, 0x40),
+            term_bg: rgb(0x24, 0x29, 0x2f),
+            term_fg: rgb(0xe6, 0xed, 0xf3),
+            cursor: rgb(0x09, 0x69, 0xda),
+            highlight: rgb(0x32, 0x39, 0x41),
+            ansi: ansi_palette(kind),
+            ansi_bright: ansi_bright_palette(kind),
+        }
+    } else {
+        // Nord
+        Theme {
+            backdrop_top: rgb(0x3b, 0x4b, 0x63),
+            backdrop_bottom: rgb(0x1c, 0x25, 0x33),
+            window_bg: rgb(0x2e, 0x34, 0x40),
+            window_bar: rgb(0x27, 0x2c, 0x37),
+            window_bar_text: rgb(0x61, 0x6e, 0x87),
+            traffic_close: rgb(0xbf, 0x61, 0x6a),
+            traffic_min: rgb(0xeb, 0xcb, 0x8b),
+            traffic_max: rgb(0xa3, 0xbe, 0x8c),
+            term_bg: rgb(0x2e, 0x34, 0x40),
+            term_fg: rgb(0xd8, 0xde, 0xe9),
+            cursor: rgb(0x88, 0xc0, 0xd0),
+            highlight: rgb(0x3b, 0x42, 0x52),
+            ansi: ansi_palette(kind),
+            ansi_bright: ansi_bright_palette(kind),
+        }
+    }
+}

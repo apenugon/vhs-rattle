@@ -1,0 +1,315 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Charm VHS `.tape` script parser for `vhs_rattle`. Supports:
+//! `Output`, `Set Theme/Width/Height/Padding/BorderRadius/WindowBar/Title/
+//! FontSize/Framerate/TypingSpeed`, `Type`, `Enter`, `Sleep`, `OutputLine`
+//! (with embedded ANSI SGR color codes), `Clear`, `Highlight`, `Zoom`.
+
+use std::vec::Vec;
+
+use crate::terminal::{Term, term_apply_escape, term_feed, term_newline, term_type_slice};
+use crate::theme::{ThemeKind, theme_from_name};
+use crate::util::{
+    eq_bytes, eq_ignore_ascii_case, find_byte, parse_number_prefix, parse_quoted, parse_u32_prefix,
+    push_bytes, slice_safe, take_line, to_lower, trim_bytes,
+};
+
+/// One parsed `.tape` command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CmdKind {
+    Output,
+    SetTheme,
+    SetWidth,
+    SetHeight,
+    SetPadding,
+    SetBorderRadius,
+    SetWindowBar,
+    SetTitle,
+    SetFontSize,
+    SetFramerate,
+    SetTypingSpeed,
+    Type,
+    Enter,
+    Sleep,
+    OutputLine,
+    Clear,
+    Highlight,
+    Zoom,
+    Hide,
+    SetShell,
+    Require,
+    Unknown,
+}
+
+/// One parsed command with its string argument bytes.
+#[derive(Drop)]
+pub struct Cmd {
+    pub kind: CmdKind,
+    pub arg: Vec<u8>,
+    pub arg_num: u32,
+}
+
+/// Classify a directive keyword into a CmdKind.
+#[partial]
+fn classify_directive(word: &[u8]) -> CmdKind {
+    if eq_ignore_ascii_case(word, b"Output") {
+        CmdKind::Output
+    } else if eq_ignore_ascii_case(word, b"Type") {
+        CmdKind::Type
+    } else if eq_ignore_ascii_case(word, b"Enter") {
+        CmdKind::Enter
+    } else if eq_ignore_ascii_case(word, b"Sleep") {
+        CmdKind::Sleep
+    } else if eq_ignore_ascii_case(word, b"OutputLine") {
+        CmdKind::OutputLine
+    } else if eq_ignore_ascii_case(word, b"Clear") {
+        CmdKind::Clear
+    } else if eq_ignore_ascii_case(word, b"Highlight") {
+        CmdKind::Highlight
+    } else if eq_ignore_ascii_case(word, b"Zoom") {
+        CmdKind::Zoom
+    } else if eq_ignore_ascii_case(word, b"Hide") {
+        CmdKind::Hide
+    } else if eq_ignore_ascii_case(word, b"Set") {
+        CmdKind::Unknown // resolved by the sub-keyword in the caller
+    } else if eq_ignore_ascii_case(word, b"Require") {
+        CmdKind::Require
+    } else {
+        CmdKind::Unknown
+    }
+}
+
+/// Resolve `Set <Sub> ...` into a concrete kind.
+#[partial]
+fn classify_set(sub: &[u8]) -> CmdKind {
+    if eq_ignore_ascii_case(sub, b"Theme") {
+        CmdKind::SetTheme
+    } else if eq_ignore_ascii_case(sub, b"Width") {
+        CmdKind::SetWidth
+    } else if eq_ignore_ascii_case(sub, b"Height") {
+        CmdKind::SetHeight
+    } else if eq_ignore_ascii_case(sub, b"Padding") {
+        CmdKind::SetPadding
+    } else if eq_ignore_ascii_case(sub, b"BorderRadius") {
+        CmdKind::SetBorderRadius
+    } else if eq_ignore_ascii_case(sub, b"WindowBar") {
+        CmdKind::SetWindowBar
+    } else if eq_ignore_ascii_case(sub, b"Title") {
+        CmdKind::SetTitle
+    } else if eq_ignore_ascii_case(sub, b"FontSize") {
+        CmdKind::SetFontSize
+    } else if eq_ignore_ascii_case(sub, b"Framerate") {
+        CmdKind::SetFramerate
+    } else if eq_ignore_ascii_case(sub, b"TypingSpeed") {
+        CmdKind::SetTypingSpeed
+    } else {
+        CmdKind::Unknown
+    }
+}
+
+/// Parse one logical line into a Cmd (None for comments/blank lines).
+#[partial]
+pub fn parse_tape_line(line: &[u8]) -> Option<Cmd> {
+    let t = trim_bytes(line);
+    if t.len() == 0 || t[0] == b'#' {
+        return Option::None;
+    }
+    // find first whitespace-separated word
+    let mut i: usize = 0;
+    while i < t.len() && t[i] != b' ' && t[i] != b'\t' {
+        i = i + 1;
+    }
+    let word = slice_safe(t, 0, i);
+    let rest = trim_bytes(slice_safe(t, i, t.len()));
+
+    if eq_ignore_ascii_case(word, b"Set") {
+        let mut j: usize = 0;
+        while j < rest.len() && rest[j] != b' ' && rest[j] != b'\t' {
+            j = j + 1;
+        }
+        let sub = slice_safe(rest, 0, j);
+        let rest2 = trim_bytes(slice_safe(rest, j, rest.len()));
+        let sk = classify_set(sub);
+        if sk == CmdKind::Unknown {
+            return Option::None;
+        }
+        let mut arg: Vec<u8> = Vec::new();
+        if rest2.len() > 0 && rest2[0] == b'"' {
+            let (s, _) = parse_quoted(rest2);
+            push_bytes(&mut arg, s.as_slice());
+        } else {
+            push_bytes(&mut arg, rest2);
+        }
+        return Option::Some(Cmd { kind: sk, arg: arg, arg_num: parse_u32_prefix(rest2) });
+    }
+
+    let kind = classify_directive(word);
+    if kind == CmdKind::Unknown {
+        return Option::None;
+    }
+    if kind == CmdKind::Require {
+        let mut arg: Vec<u8> = Vec::new();
+        push_bytes(&mut arg, rest);
+        return Option::Some(Cmd { kind: CmdKind::Require, arg: arg, arg_num: 0 });
+    }
+
+    // Type/OutputLine take quoted strings; Output may be quoted or bare path.
+    let mut arg: Vec<u8> = Vec::new();
+    if rest.len() > 0 && rest[0] == b'"' {
+        let (s, _) = parse_quoted(rest);
+        push_bytes(&mut arg, s.as_slice());
+    } else {
+        push_bytes(&mut arg, rest);
+    }
+    Option::Some(Cmd { kind: kind, arg: arg, arg_num: parse_u32_prefix(slice_safe(rest, 0, rest.len())) })
+}
+
+/// Parse the duration argument of `Sleep`: "500ms", "1.5s", "500" (ms).
+/// Returns milliseconds.
+#[partial]
+pub fn parse_sleep_ms(arg: &[u8]) -> u32 {
+    let t = trim_bytes(arg);
+    if t.len() == 0 {
+        return 0;
+    }
+    let last = t[t.len() - 1];
+    if t.len() >= 2
+        && (t[t.len() - 2] == b'm' || t[t.len() - 2] == b'M')
+        && (last == b's' || last == b'S')
+    {
+        return parse_u32_prefix(slice_safe(t, 0, t.len().saturating_sub(2)));
+    }
+    if last == b's' || last == b'S' {
+        // seconds — may be fractional
+        let num_src = slice_safe(t, 0, t.len().saturating_sub(1));
+        let (whole, had_dot) = parse_number_prefix(num_src);
+        if had_dot {
+            // fractional seconds: value * 1000 with one decimal place dropped;
+            // recompute with one extra digit
+            let mut acc: u32 = 0;
+            let mut seen_dot = false;
+            let mut frac_digits: u32 = 0;
+            let mut k: usize = 0;
+            while k < num_src.len() {
+                let c = num_src[k];
+                if c >= b'0' && c <= b'9' {
+                    acc = acc.saturating_mul(10).saturating_add((c - b'0') as u32);
+                    if seen_dot {
+                        frac_digits = frac_digits.saturating_add(1);
+                    }
+                } else if c == b'.' {
+                    seen_dot = true;
+                }
+                k = k.saturating_add(1);
+            }
+            // scale to ms: acc * (1000 / 10^frac_digits), whole seconds only.
+            let mut scale: u32 = 1000;
+            let mut d: u32 = 0;
+            while d < frac_digits {
+                scale = scale / 10;
+                d = d.saturating_add(1);
+            }
+            return acc.saturating_mul(scale) / 1000u32;
+        }
+        return whole.saturating_mul(1000u32);
+    } else if last == b'm' {
+        return parse_u32_prefix(slice_safe(t, 0, t.len().saturating_sub(1)));
+    }
+    parse_u32_prefix(t)
+}
+
+/// Parse an Output filename extension: returns 1 = gif, 2 = png, 3 = svg, 0 = none.
+#[partial]
+pub fn output_kind(path: &[u8]) -> u32 {
+    let dot = find_byte(path, b'.');
+    if dot == path.len() {
+        return 0;
+    }
+    let dot_ext = dot.saturating_add(1);
+    if dot_ext >= path.len() {
+        return 0;
+    }
+    let ext = slice_safe(path, dot_ext, path.len());
+    if eq_ignore_ascii_case(ext, b"gif") {
+        1
+    } else if eq_ignore_ascii_case(ext, b"png") {
+        2
+    } else if eq_ignore_ascii_case(ext, b"svg") {
+        3
+    } else {
+        0
+    }
+}
+
+/// Whole-tape parse: splits into lines and parses each into Cmds.
+#[partial]
+pub fn parse_tape(script: &[u8]) -> Vec<Cmd> {
+    let mut cmds: Vec<Cmd> = Vec::new();
+    let mut rest = script;
+    while rest.len() > 0 {
+        let (line, next) = take_line(rest, 0);
+        match parse_tape_line(line) {
+            Option::Some(c) => cmds.push(c),
+            Option::None => {}
+        }
+        if next.len() == rest.len() {
+            break;
+        }
+        rest = next;
+    }
+    cmds
+}
+
+// ===== PARSER TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_directive_classification() {
+    let cmds = parse_tape(b"Output demo.gif\nSet Theme dracula\nSet Width 1200\nSet Padding 40\nSet BorderRadius 12\nSet WindowBar Colorful\nSet Title \"hello\"\nSet FontSize 2\nSet Framerate 15\nSet TypingSpeed 50ms\nType \"echo hi\"\nEnter\nSleep 500ms\nOutputLine \"done\"\nClear\nHighlight 3\nZoom 150\n");
+    assert_eq!(cmds.len(), 17);
+    assert_eq!(cmds[0].kind, CmdKind::Output);
+    assert_eq!(cmds[0].arg.as_slice(), b"demo.gif");
+    assert_eq!(cmds[1].kind, CmdKind::SetTheme);
+    assert_eq!(cmds[1].arg.as_slice(), b"dracula");
+    assert_eq!(cmds[2].kind, CmdKind::SetWidth);
+    assert_eq!(cmds[2].arg_num, 1200);
+    assert_eq!(cmds[6].kind, CmdKind::SetTitle);
+    assert_eq!(cmds[6].arg.as_slice(), b"hello");
+    assert_eq!(cmds[10].kind, CmdKind::Type);
+    assert_eq!(cmds[10].arg.as_slice(), b"echo hi");
+    assert_eq!(cmds[11].kind, CmdKind::Enter);
+    assert_eq!(cmds[13].kind, CmdKind::OutputLine);
+    assert_eq!(cmds[14].kind, CmdKind::Clear);
+    assert_eq!(cmds[15].kind, CmdKind::Highlight);
+    assert_eq!(cmds[15].arg_num, 3);
+    assert_eq!(cmds[16].kind, CmdKind::Zoom);
+    assert_eq!(cmds[16].arg_num, 150);
+}
+
+#[test]
+#[unconfined]
+pub fn test_comments_and_quoted_escapes() {
+    let cmds = parse_tape(b"# a comment\n\nType \"say \\\"hi\\\"\"\n  \n");
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].kind, CmdKind::Type);
+    assert_eq!(cmds[0].arg.as_slice(), b"say \"hi\"");
+}
+
+#[test]
+#[unconfined]
+pub fn test_sleep_duration_parsing() {
+    assert_eq!(parse_sleep_ms(b"500ms"), 500);
+    assert_eq!(parse_sleep_ms(b"2s"), 2000);
+    assert_eq!(parse_sleep_ms(b"250"), 250);
+    assert_eq!(parse_sleep_ms(b""), 0);
+}
+
+#[test]
+#[unconfined]
+pub fn test_output_kind_detection() {
+    assert_eq!(output_kind(b"out.gif"), 1);
+    assert_eq!(output_kind(b"frame.PNG"), 2);
+    assert_eq!(output_kind(b"demo.svg"), 3);
+    assert_eq!(output_kind(b"noext"), 0);
+}

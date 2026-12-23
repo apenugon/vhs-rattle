@@ -1,0 +1,76 @@
+-- Copyright 2026 apenugon / maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Value-level AnTT specifications for vhs_rattle_core v0.1.0
+-- (VT100 cursor clamping, framebuffer bounds, alpha blending, GIF encoder
+-- safety guards, window chrome bounds, SGR color indices, zoom clamping).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, cond, eqb, false, ltb, true, ◌&&◌, ◌≡◌
+from native.Bool use leb
+from std.Bool use ◌||◌, not
+
+-- 1. Clamp a VT100 cursor column into [0..cols-1] (cols ≥ 1 required).
+abbrev pub vt_cursor_col_clamp_spec : ℕ → ℕ → ℕ
+vt_cursor_col_clamp_spec col cols =
+  cond (ltb (cols - 1) col) (cols - 1) col
+
+-- 2. Clamp a VT100 cursor row into [0..rows-1] (rows ≥ 1 required).
+abbrev pub vt_cursor_row_clamp_spec : ℕ → ℕ → ℕ
+vt_cursor_row_clamp_spec row rows =
+  cond (ltb (rows - 1) row) (rows - 1) row
+
+-- 3. True iff (row, col) indexes inside a bounded VT100 grid.
+abbrev pub vt_grid_index_safe_spec : ℕ → ℕ → ℕ → ℕ → Bool
+vt_grid_index_safe_spec row col rows cols =
+  ltb row rows && ltb col cols && leb rows 256 && leb cols 512
+
+-- 4. True iff pixel (x, y) fits inside a bounded RGBA framebuffer.
+abbrev pub fb_pixel_offset_safe_spec : ℕ → ℕ → ℕ → ℕ → Bool
+fb_pixel_offset_safe_spec x y width height =
+  ltb x width && ltb y height && leb width 4096 && leb height 4096
+
+-- 5. Exact 8-bit alpha blend with rounding (fg, bg, alpha all <= 255).
+abbrev pub alpha_blend_channel_spec : ℕ → ℕ → ℕ → ℕ
+alpha_blend_channel_spec fg bg alpha =
+  (fg * alpha + bg * (255 - alpha) + 127) / 255
+
+-- 6. True iff GIF canvas + frame budget fits the encoder memory limit.
+abbrev pub gif_canvas_bounds_guard_spec : ℕ → ℕ → ℕ → Bool
+gif_canvas_bounds_guard_spec width height frames =
+  leb 16 width && leb width 2048 &&
+  leb 16 height && leb height 2048 &&
+  leb 1 frames && leb frames 3600
+
+-- 7. Clamp a GIF delay in milliseconds into centiseconds [2..=6000].
+abbrev pub gif_delay_cs_clamp_spec : ℕ → ℕ
+gif_delay_cs_clamp_spec ms =
+  let cs = ms / 10 in
+  cond (ltb cs 2) 2
+    (cond (leb 6000 cs) 6000 cs)
+
+-- 8. True iff an LZW code is emittable at the current code width (12-bit max).
+abbrev pub gif_lzw_code_safe_spec : ℕ → ℕ → Bool
+gif_lzw_code_safe_spec code max_code =
+  leb code max_code && leb max_code 4095
+
+-- 9. True iff a palette index addresses a bounded GIF global color table.
+abbrev pub gif_palette_index_guard_spec : ℕ → ℕ → Bool
+gif_palette_index_guard_spec idx palette_size =
+  ltb idx palette_size && leb 2 palette_size && leb palette_size 256
+
+-- 10. True iff window chrome (pad, bar, radius) fits the canvas.
+abbrev pub chrome_window_bounds_guard_spec : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+chrome_window_bounds_guard_spec pad bar_h radius width height =
+  leb (pad * 2 + 64) width && leb (pad * 2 + bar_h + 48) height && leb radius 64
+
+-- 11. True iff an SGR color index is a valid 256-color slot.
+abbrev pub ansi_sgr_color_index_guard_spec : ℕ → Bool
+ansi_sgr_color_index_guard_spec code =
+  leb code 255
+
+-- 12. Clamp a zoom permille into [1000..=3000].
+abbrev pub zoom_factor_permille_clamp_spec : ℕ → ℕ
+zoom_factor_permille_clamp_spec z =
+  cond (ltb z 1000) 1000
+    (cond (leb 3000 z) 3000 z)

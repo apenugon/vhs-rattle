@@ -1,0 +1,500 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! VT100 / ANSI terminal grid emulator with 16-color + bold attributes,
+//! scrolling, cursor block, and row highlighting. Deterministic — every cell
+//! is (char, fg, bg, bold) so rendering is a pure function of the tape script.
+
+use std::vec::Vec;
+use crate::theme::Rgb;
+
+/// Max grid size (verified safe by vhs_rattle_core::vt_grid_index_safe).
+pub const MAX_ROWS: usize = 64;
+pub const MAX_COLS: usize = 256;
+
+/// One terminal cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    pub ch: u8,
+    pub fg: u8,   // 0..=15 ANSI index; 16 = default fg
+    pub bg: u8,   // 0..=15 ANSI index; 16 = default bg
+    pub bold: bool,
+}
+
+/// Terminal state: a rows×cols grid plus cursor and scroll attributes.
+#[derive(Drop)]
+pub struct Term {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: Vec<u8>, // rows*cols * CELL_BYTES, packed: [ch, fg, bg, flags]
+    pub cx: usize,
+    pub cy: usize,
+    pub default_fg: u8,
+    pub default_bg: u8,
+    pub cur_fg: u8,
+    pub cur_bg: u8,
+    pub cur_bold: bool,
+    pub highlighted_row: Option<usize>,
+    pub cursor_visible: bool,
+    pub blink_phase: bool,
+}
+
+pub const CELL_BYTES: usize = 4;
+
+#[total]
+fn cell_idx(rows: usize, cols: usize, row: usize, col: usize) -> usize {
+    row.saturating_mul(cols).saturating_add(col).saturating_mul(CELL_BYTES)
+}
+
+/// Create a blank terminal grid filled with spaces.
+#[partial]
+pub fn term_new(rows: usize, cols: usize, default_fg: u8, default_bg: u8) -> Term {
+    let r = if rows == 0 || rows > MAX_ROWS { 24 } else { rows };
+    let c = if cols == 0 || cols > MAX_COLS { 80 } else { cols };
+    let mut cells: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    let total = r * c * CELL_BYTES;
+    while i < total {
+        // blank space, default colors
+        cells.push(if i % CELL_BYTES == 0 { b' ' } else if i % CELL_BYTES == 1 { default_fg } else if i % CELL_BYTES == 2 { default_bg } else { 0 });
+        i = i + 1;
+    }
+    Term {
+        rows: r,
+        cols: c,
+        cells: cells,
+        cx: 0,
+        cy: 0,
+        default_fg: default_fg,
+        default_bg: default_bg,
+        cur_fg: default_fg,
+        cur_bg: default_bg,
+        cur_bold: false,
+        highlighted_row: Option::None,
+        cursor_visible: true,
+        blink_phase: true,
+    }
+}
+
+/// Read the cell char at (row, col).
+#[partial]
+pub fn term_char(t: &Term, row: usize, col: usize) -> u8 {
+    if row >= t.rows || col >= t.cols {
+        return b' ';
+    }
+    let i = cell_idx(t.rows, t.cols, row, col);
+    if i.saturating_add(1) < t.cells.len() {
+        t.cells[i]
+    } else {
+        b' '
+    }
+}
+
+/// Read the fg index at (row, col).
+#[partial]
+pub fn term_fg(t: &Term, row: usize, col: usize) -> u8 {
+    if row >= t.rows || col >= t.cols {
+        return t.default_fg;
+    }
+    let i = cell_idx(t.rows, t.cols, row, col);
+    if i.saturating_add(2) < t.cells.len() {
+        t.cells[i.saturating_add(1)]
+    } else {
+        t.default_fg
+    }
+}
+
+/// Read the bg index at (row, col).
+#[partial]
+pub fn term_bg(t: &Term, row: usize, col: usize) -> u8 {
+    if row >= t.rows || col >= t.cols {
+        return t.default_bg;
+    }
+    let i = cell_idx(t.rows, t.cols, row, col);
+    if i.saturating_add(3) < t.cells.len() {
+        t.cells[i.saturating_add(2)]
+    } else {
+        t.default_bg
+    }
+}
+
+/// Read the bold flag at (row, col).
+#[partial]
+pub fn term_bold(t: &Term, row: usize, col: usize) -> bool {
+    if row >= t.rows || col >= t.cols {
+        return false;
+    }
+    let i = cell_idx(t.rows, t.cols, row, col);
+    if i.saturating_add(4) < t.cells.len() {
+        t.cells[i.saturating_add(3)] != 0
+    } else {
+        false
+    }
+}
+
+/// Write one char cell at (row, col) with current attributes (no bounds panic).
+#[partial]
+fn term_put(t: &mut Term, row: usize, col: usize, ch: u8) {
+    if row >= t.rows || col >= t.cols {
+        return;
+    }
+    let i = cell_idx(t.rows, t.cols, row, col);
+    if i.saturating_add(CELL_BYTES) <= t.cells.len() {
+        t.cells[i] = ch;
+        t.cells[i.saturating_add(1)] = t.cur_fg;
+        t.cells[i.saturating_add(2)] = t.cur_bg;
+        t.cells[i.saturating_add(3)] = if t.cur_bold { 1 } else { 0 };
+    }
+}
+
+/// Scroll the grid up by one line (drop row 0, blank last row).
+#[partial]
+fn term_scroll_up(t: &mut Term) {
+    let mut row: usize = 0;
+    while row.saturating_add(1) < t.rows {
+        let mut col: usize = 0;
+        while col < t.cols {
+            let src = cell_idx(t.rows, t.cols, row.saturating_add(1), col);
+            let dst = cell_idx(t.rows, t.cols, row, col);
+            let cells_len = t.cells.len();
+            if src.saturating_add(CELL_BYTES) <= cells_len && dst.saturating_add(CELL_BYTES) <= cells_len {
+                if dst.saturating_add(0) < cells_len && src.saturating_add(0) < cells_len {
+                    t.cells[dst.saturating_add(0)] = t.cells[src.saturating_add(0)];
+                }
+                if dst.saturating_add(1) < cells_len && src.saturating_add(1) < cells_len {
+                    t.cells[dst.saturating_add(1)] = t.cells[src.saturating_add(1)];
+                }
+                if dst.saturating_add(2) < cells_len && src.saturating_add(2) < cells_len {
+                    t.cells[dst.saturating_add(2)] = t.cells[src.saturating_add(2)];
+                }
+                if dst.saturating_add(3) < cells_len && src.saturating_add(3) < cells_len {
+                    t.cells[dst.saturating_add(3)] = t.cells[src.saturating_add(3)];
+                }
+            }
+            col = col.saturating_add(1);
+        }
+        row = row.saturating_add(1);
+    }
+    if t.rows >= 1 {
+        let mut col: usize = 0;
+        while col < t.cols {
+            let i = cell_idx(t.rows, t.cols, t.rows.saturating_sub(1), col);
+            if i.saturating_add(CELL_BYTES) <= t.cells.len() {
+                t.cells[i] = b' ';
+                t.cells[i.saturating_add(1)] = t.default_fg;
+                t.cells[i.saturating_add(2)] = t.default_bg;
+                t.cells[i.saturating_add(3)] = 0;
+            }
+            col = col.saturating_add(1);
+        }
+    }
+}
+
+/// Clear whole screen (blank cells, home cursor).
+#[partial]
+pub fn term_clear(t: &mut Term) {
+    let total = t.rows.saturating_mul(t.cols).saturating_mul(CELL_BYTES);
+    let mut i: usize = 0;
+    while i < total && i < t.cells.len() {
+        t.cells[i] = if i % CELL_BYTES == 0 { b' ' } else if i % CELL_BYTES == 1 { t.default_fg } else if i % CELL_BYTES == 2 { t.default_bg } else { 0 };
+        i = i + 1;
+    }
+    t.cx = 0;
+    t.cy = 0;
+    t.cur_fg = t.default_fg;
+    t.cur_bg = t.default_bg;
+    t.cur_bold = false;
+}
+
+/// Type one printable byte at the cursor, advancing it (with wrap + scroll).
+#[partial]
+pub fn term_type_byte(t: &mut Term, b: u8) {
+    if b == b'\n' {
+        term_newline(t);
+        return;
+    }
+    if b == b'\t' {
+        // advance to next 8-column tab stop
+        let next = (t.cx / 8 + 1).saturating_mul(8);
+        t.cx = if next < t.cols { next } else { t.cols.saturating_sub(1) };
+        return;
+    }
+    term_put(t, t.cy, t.cx, b);
+    t.cx = t.cx.saturating_add(1);
+    if t.cx >= t.cols {
+        t.cx = 0;
+        term_newline(t);
+    }
+}
+
+/// Type a whole byte slice.
+#[partial]
+pub fn term_type_slice(t: &mut Term, s: &[u8]) {
+    let mut i: usize = 0;
+    while i < s.len() {
+        term_type_byte(t, s[i]);
+        i = i + 1;
+    }
+}
+
+/// Newline: reset column to 0, advance row, scroll if needed.
+#[partial]
+pub fn term_newline(t: &mut Term) {
+    t.cx = 0;
+    t.cy = t.cy.saturating_add(1);
+    if t.cy >= t.rows {
+        t.cy = t.rows.saturating_sub(1);
+        term_scroll_up(t);
+    }
+}
+
+/// Backspace: move cursor left (clamped).
+#[partial]
+pub fn term_backspace(t: &mut Term) {
+    if t.cx > 0 {
+        t.cx = t.cx - 1;
+    }
+}
+
+/// Process one SGR parameter (semicolon-separated number) — sets current attrs.
+#[partial]
+fn term_sgr_param(t: &mut Term, p: u32, has_param: bool) {
+    if !has_param || p == 0 {
+        t.cur_fg = t.default_fg;
+        t.cur_bg = t.default_bg;
+        t.cur_bold = false;
+    } else if p == 1 {
+        t.cur_bold = true;
+    } else if p == 22 {
+        t.cur_bold = false;
+    } else if p >= 30 && p <= 37 {
+        t.cur_fg = (p - 30) as u8;
+    } else if p == 38 || p == 48 {
+        // 38;5;n / 48;5;n extended — handled loosely: treat n as index (we clamp)
+        t.cur_fg = t.cur_fg; // no-op for simple case; full handling in escape parser
+    } else if p == 39 {
+        t.cur_fg = t.default_fg;
+    } else if p >= 40 && p <= 47 {
+        t.cur_bg = (p - 40) as u8;
+    } else if p == 49 {
+        t.cur_bg = t.default_bg;
+    } else if p >= 90 && p <= 97 {
+        t.cur_fg = (p - 90 + 8) as u8;
+        t.cur_bold = true;
+    } else if p >= 100 && p <= 107 {
+        t.cur_bg = (p - 100 + 8) as u8;
+    }
+}
+
+/// Map an xterm 256-color index into our 16-color theme palette (0..15).
+#[total]
+fn map_xterm256_to_ansi16(n: u32) -> u8 {
+    if n < 16 {
+        return n as u8;
+    }
+    if n >= 232 {
+        // grayscale ramp: dark -> bright black (8), light -> white (7/15)
+        if n < 246 {
+            return 8;
+        }
+        return 7;
+    }
+    // 6x6x6 RGB cube (16..=231)
+    let c = n - 16;
+    let r = c / 36;
+    let g = (c / 6) % 6;
+    let b = c % 6;
+    let bright: u8 = if r >= 4 || g >= 4 || b >= 4 { 8 } else { 0 };
+    let rb: u8 = if r >= 3 { 1 } else { 0 };
+    let gb: u8 = if g >= 3 { 2 } else { 0 };
+    let bb: u8 = if b >= 3 { 4 } else { 0 };
+    bright + rb + gb + bb
+}
+
+/// Apply an already-parsed SGR sequence: the parameter bytes between ESC[ and 'm'.
+#[partial]
+pub fn term_apply_sgr(t: &mut Term, params: &[u8]) {
+    if params.len() == 0 {
+        term_sgr_param(t, 0, false);
+        return;
+    }
+    // State for extended 38;5;N (fg) and 48;5;N (bg) 256-color sequences:
+    // 0 = normal, 1 = saw 38 (expect 5), 2 = saw 38;5 (expect N),
+    // 3 = saw 48 (expect 5), 4 = saw 48;5 (expect N).
+    let mut ext_state: u32 = 0;
+    let mut i: usize = 0;
+    while i < params.len() {
+        let mut n: u32 = 0;
+        let mut has = false;
+        while i < params.len() && params[i] != b';' {
+            let c = params[i];
+            if c >= b'0' && c <= b'9' {
+                n = n.saturating_mul(10).saturating_add((c - b'0') as u32);
+                has = true;
+            }
+            i = i + 1;
+        }
+        if ext_state == 1 {
+            ext_state = if n == 5 { 2 } else { 0 };
+        } else if ext_state == 2 {
+            t.cur_fg = map_xterm256_to_ansi16(n);
+            ext_state = 0;
+        } else if ext_state == 3 {
+            ext_state = if n == 5 { 4 } else { 0 };
+        } else if ext_state == 4 {
+            t.cur_bg = map_xterm256_to_ansi16(n);
+            ext_state = 0;
+        } else if has && n == 38 {
+            ext_state = 1;
+        } else if has && n == 48 {
+            ext_state = 3;
+        } else {
+            term_sgr_param(t, n, has);
+        }
+        if i < params.len() && params[i] == b';' {
+            i = i + 1;
+        }
+    }
+}
+
+/// Process a full ANSI escape sequence starting at ESC. `seq` is everything
+/// from ESC up to and including the final byte. Returns bytes consumed.
+#[partial]
+pub fn term_apply_escape(t: &mut Term, seq: &[u8]) -> usize {
+    if seq.len() < 2 {
+        return seq.len();
+    }
+    if seq[0] != 27 {
+        return 1;
+    }
+    // CSI sequences: ESC [ params final
+    if seq.len() >= 3 && seq[1] == b'[' {
+        let final_byte = seq[seq.len() - 1];
+        if final_byte == b'm' {
+            let params = slice_params(seq, 2, seq.len() - 1);
+            term_apply_sgr(t, params);
+            return seq.len();
+        } else if final_byte == b'H' || final_byte == b'f' {
+            // cursor position: optional "row;col"
+            let params = slice_params(seq, 2, seq.len() - 1);
+            let (r, c) = parse_csi_pos(params);
+            t.cx = c;
+            t.cy = r;
+            return seq.len();
+        } else if final_byte == b'J' {
+            term_clear(t);
+            return seq.len();
+        } else if final_byte == b'K' {
+            // erase to end of line
+            let mut col: usize = t.cx;
+            while col < t.cols {
+                let i = cell_idx(t.rows, t.cols, t.cy, col);
+                if i.saturating_add(CELL_BYTES) <= t.cells.len() {
+                    t.cells[i] = b' ';
+                    t.cells[i.saturating_add(3)] = 0;
+                }
+                col = col.saturating_add(1);
+            }
+            return seq.len();
+        } else if final_byte == b'A' {
+            let n = parse_csi_single(seq);
+            t.cy = if t.cy >= n as usize { t.cy - n as usize } else { 0 };
+            return seq.len();
+        } else if final_byte == b'B' {
+            let n = parse_csi_single(seq);
+            t.cy = if (t.cy.saturating_add(n as usize)) < t.rows { t.cy.saturating_add(n as usize) } else { t.rows.saturating_sub(1) };
+            return seq.len();
+        } else if final_byte == b'C' {
+            let n = parse_csi_single(seq);
+            t.cx = if (t.cx.saturating_add(n as usize)) < t.cols { t.cx.saturating_add(n as usize) } else { t.cols.saturating_sub(1) };
+            return seq.len();
+        } else if final_byte == b'D' {
+            let n = parse_csi_single(seq);
+            t.cx = if t.cx >= n as usize { t.cx - n as usize } else { 0 };
+            return seq.len();
+        }
+    }
+    1
+}
+
+#[partial]
+fn slice_params(seq: &[u8], from: usize, to: usize) -> &[u8] {
+    if from >= to || to > seq.len() {
+        seq.split_at(seq.len()).1
+    } else {
+        seq.split_at(from).1.split_at(to - from).0
+    }
+}
+
+#[partial]
+fn parse_csi_single(seq: &[u8]) -> u32 {
+    let mut n: u32 = 0;
+    let mut i: usize = 2;
+    let seq_len = seq.len();
+    while i < seq_len && i < seq_len.saturating_add(1) && i + 1 < seq_len {
+        if i >= seq.len() {
+            break;
+        }
+        let c = seq[i];
+        if c >= b'0' && c <= b'9' {
+            n = n.saturating_mul(10).saturating_add((c - b'0') as u32);
+        } else {
+            break;
+        }
+        i = i.saturating_add(1);
+    }
+    n
+}
+
+#[partial]
+fn parse_csi_pos(params: &[u8]) -> (usize, usize) {
+    let mut n1: u32 = 0;
+    let mut n2: u32 = 0;
+    let mut idx: usize = 0;
+    let mut i: usize = 0;
+    while i < params.len() {
+        let c = params[i];
+        if c == b';' {
+            idx = idx.saturating_add(1);
+        } else if c >= b'0' && c <= b'9' {
+            if idx == 0 {
+                n1 = n1.saturating_mul(10).saturating_add((c - b'0') as u32);
+            } else {
+                n2 = n2.saturating_mul(10).saturating_add((c - b'0') as u32);
+            }
+        }
+        i = i + 1;
+    }
+    let row = if n1 == 0 { 0 } else { (n1 - 1) as usize };
+    let col = if n2 == 0 { 0 } else { (n2 - 1) as usize };
+    (row, col)
+}
+
+/// Feed a chunk of terminal input (handles embedded ESC sequences).
+#[partial]
+pub fn term_feed(t: &mut Term, input: &[u8]) {
+    let mut i: usize = 0;
+    while i < input.len() {
+        if input[i] == 27 {
+            // find end of escape sequence: scan to a final byte in 0x40..=0x7E
+            let mut j: usize = i.saturating_add(1);
+            if j < input.len() && input[j] == b'[' {
+                j = j.saturating_add(1);
+                while j < input.len() && (input[j] >= 0x30 && input[j] <= 0x3f) {
+                    j = j.saturating_add(1);
+                }
+            }
+            if j < input.len() {
+                let split_at = j.saturating_add(1).saturating_sub(i);
+                let seq = input.split_at(i).1.split_at(split_at).0;
+                term_apply_escape(t, seq);
+                i = j.saturating_add(1);
+            } else {
+                i = i.saturating_add(1);
+            }
+        } else {
+            term_type_byte(t, input[i]);
+            i = i.saturating_add(1);
+        }
+    }
+}

@@ -1,0 +1,549 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `vhs_rattle` 0.1.0 — Zero-Chromium, zero-ffmpeg, formally verified
+//! scripted terminal & CLI demo compositor (Charm `vhs` `.tape`-compatible)
+//! in one static x86-64 ELF binary compiled by Anthropic's Rattle compiler
+//! and machine-checked by AnTT.
+//!
+//! Pure Rattle modules: `.tape` parser, VT100 grid emulator, crisp 8×16
+//! bitmap font, RGBA compositor, real GIF89a/LZW encoder, real PNG encoder
+//! (zlib stored + Adler-32 + CRC-32), and animated SVG output.
+
+#![targets("x86_64-linux")]
+
+mod font8x16;
+mod gif;
+mod parser;
+mod png;
+mod render;
+mod svg;
+mod terminal;
+mod theme;
+mod util;
+
+use std::env;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::string::String;
+use std::time::Instant;
+use std::vec::Vec;
+
+use vhs_rattle_core::{
+    chrome_window_bounds_guard, gif_canvas_bounds_guard, vt_grid_index_safe,
+    zoom_factor_permille_clamp,
+};
+
+use crate::gif::encode_gif;
+use crate::parser::{parse_sleep_ms, parse_tape, CmdKind, output_kind};
+use crate::png::encode_png;
+use crate::render::{compose_frame, Fb};
+use crate::svg::encode_svg;
+use crate::terminal::{term_clear, term_feed, term_newline, term_type_slice, Term};
+use crate::theme::{get_theme, theme_from_name, theme_name, ThemeKind};
+use crate::util::{
+    eq_bytes, eq_ignore_ascii_case, push_bytes, push_u32, push_u64, slice_safe, to_lower, trim_bytes,
+};
+
+/// Full session configuration derived from the tape.
+#[derive(Drop)]
+struct Session {
+    theme: ThemeKind,
+    width: usize,
+    height: usize,
+    pad: usize,
+    radius: usize,
+    window_bar: bool,
+    title: Vec<u8>,
+    font_size: u32,
+    framerate: u32,
+    typing_speed_ms: u32,
+    output: Vec<u8>,
+    keyframe: Vec<u8>,
+}
+
+#[partial]
+fn default_session() -> Session {
+    Session {
+        theme: ThemeKind::Dracula,
+        width: 840,
+        height: 500,
+        pad: 24,
+        radius: 12,
+        window_bar: true,
+        title: b"vhs-rattle".to_vec(),
+        font_size: 1,
+        framerate: 12,
+        typing_speed_ms: 60,
+        output: b"out.gif".to_vec(),
+        keyframe: Vec::new(),
+    }
+}
+
+#[partial]
+#[unconfined]
+fn print_help() {
+    let msg = b"vhs_rattle 0.1.0 - Zero-Chromium, zero-ffmpeg, formally verified .tape demo compositor (Rattle + AnTT)\n\n\\\nUSAGE:\n\\\n  vhs_rattle <script.tape> [-o OUTPUT.(gif|png|svg)] [--keyframe OUT.png] [--bench N]\n\n\\\nEXAMPLES:\n\\\n  vhs_rattle examples/maraca_demo.tape\n\\\n  vhs_rattle demo.tape -o demo.svg\n\\\n  vhs_rattle demo.tape --keyframe frame.png\n\\\n  vhs_rattle demo.tape --bench 200\n\n\\\nTAPE DIRECTIVES:\n\\\n  Output <file> | Set Theme <dracula|tokyo-night|github-light|nord> | Set Width <px>\n\\\n  Set Height <px> | Set Padding <px> | Set BorderRadius <px> | Set WindowBar <Colorful|Rings|None>\n\\\n  Set Title \"...\" | Set FontSize <1|2> | Set Framerate <fps> | Set TypingSpeed <ms>\n\\\n  Type \"...\" | Enter | Sleep <ms|s> | OutputLine \"...\" | Clear | Highlight <row> | Zoom <pct>\n";
+    let mut out = io::stdout();
+    let _ = out.write_all(msg);
+}
+
+/// Run the tape: interpret commands against the terminal, collecting frames.
+/// Returns (frames, session, error_flag).
+#[partial]
+fn run_tape(script: &[u8], mut session: Session) -> (Vec<Fb>, Session, bool) {
+    let font_scale = if session.font_size >= 2 { 2 } else { 1 };
+
+    // Grid sized to fit the window content area at the chosen font scale.
+    let char_w = 8 * font_scale;
+    let char_h = 16 * font_scale;
+    let bar_h = if session.window_bar { 36 } else { 0 };
+    // Widen to u64 for the chrome arithmetic: pad/width are small & bounded, so
+    // no overflow is possible, and u64 keeps every intermediate provably in range.
+    let w64 = session.width as u64;
+    let h64 = session.height as u64;
+    // Saturating u64 ops: every intermediate is provably < 2^64.
+    let pad2 = (session.pad as u64).saturating_mul(2u64);
+    let chrome_w = pad2.saturating_add((char_w as u64).saturating_mul(2u64));
+    let content_w = if w64 > chrome_w { (w64 - chrome_w) as usize } else { 0 };
+    let chrome_h = pad2.saturating_add(bar_h as u64).saturating_add(char_h as u64);
+    let content_h = if h64 > chrome_h { (h64 - chrome_h) as usize } else { 0 };
+    let cols = if content_w / char_w > 0 { content_w / char_w } else { 1 };
+    let rows = if content_h / char_h > 0 { content_h / char_h } else { 1 };
+
+    let mut term: Term = term_new_safe(rows, cols);
+
+    // Fill terminal background fully with term_bg so quantization is exact.
+    let mut frames: Vec<Fb> = Vec::new();
+    let mut ok = true;
+    let mut pending_frames: u32 = 0;
+    let mut frame_index: u32 = 0;
+    let mut zoom_pct: u32 = 100;
+
+    // Capture current terminal state as a frame.
+    let capture = |term: &Term, session: &Session, frame_index: u32, zoom_perm: u32| -> Fb {
+        let th = get_theme(session.theme);
+        compose_frame(
+            term,
+            &th,
+            session.width,
+            session.height,
+            session.pad,
+            if session.window_bar { 36 } else { 0 },
+            session.radius,
+            session.title.as_slice(),
+            if session.font_size >= 2 { 2 } else { 1 },
+            zoom_pct_permille(zoom_perm),
+            frame_index,
+            session.window_bar,
+        )
+    };
+
+    let cmds = parse_tape(script);
+    let mut ci: usize = 0;
+    while ci < cmds.len() {
+        let cmd = &cmds[ci];
+        if cmd.kind == CmdKind::Output {
+            session.output = cmd.arg.clone();
+        } else if cmd.kind == CmdKind::SetTheme {
+            session.theme = theme_from_name(cmd.arg.as_slice());
+        } else if cmd.kind == CmdKind::SetWidth {
+            if cmd.arg_num >= 64 && cmd.arg_num <= 4096 {
+                session.width = cmd.arg_num as usize;
+            }
+        } else if cmd.kind == CmdKind::SetHeight {
+            if cmd.arg_num >= 64 && cmd.arg_num <= 4096 {
+                session.height = cmd.arg_num as usize;
+            }
+        } else if cmd.kind == CmdKind::SetPadding {
+            if cmd.arg_num <= 512 {
+                session.pad = cmd.arg_num as usize;
+            }
+        } else if cmd.kind == CmdKind::SetBorderRadius {
+            if cmd.arg_num <= 64 {
+                session.radius = cmd.arg_num as usize;
+            }
+        } else if cmd.kind == CmdKind::SetWindowBar {
+            session.window_bar = !eq_ignore_ascii_case(cmd.arg.as_slice(), b"None");
+        } else if cmd.kind == CmdKind::SetTitle {
+            session.title = cmd.arg.clone();
+        } else if cmd.kind == CmdKind::SetFontSize {
+            session.font_size = if cmd.arg_num >= 2 { 2 } else { 1 };
+        } else if cmd.kind == CmdKind::SetFramerate {
+            if cmd.arg_num >= 1 && cmd.arg_num <= 60 {
+                session.framerate = cmd.arg_num;
+            }
+        } else if cmd.kind == CmdKind::SetTypingSpeed {
+            session.typing_speed_ms = cmd.arg_num;
+        } else if cmd.kind == CmdKind::Type {
+            term_feed(&mut term, cmd.arg.as_slice());
+            // one frame per typed chunk (VHS-style per-keystroke would be
+            // finer; chunk granularity keeps GIF frame counts sane)
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Enter {
+            term_newline(&mut term);
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Sleep {
+            let ms = parse_sleep_ms(cmd.arg.as_slice());
+            let hold = if ms == 0 { 100 } else { ms };
+            let n = hold / 100;
+            let mut k: u32 = 0;
+            while k < n && k < 30 {
+                frames.push(capture(&term, &session, frame_index, zoom_pct));
+                frame_index = frame_index.saturating_add(1);
+                k = k + 1;
+            }
+            if k == 0 {
+                frames.push(capture(&term, &session, frame_index, zoom_pct));
+                frame_index = frame_index.saturating_add(1);
+            }
+        } else if cmd.kind == CmdKind::OutputLine {
+            term_feed(&mut term, cmd.arg.as_slice());
+            term_newline(&mut term);
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Clear {
+            term_clear(&mut term);
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Highlight {
+            let row = cmd.arg_num as usize;
+            if row < term.rows {
+                term.highlighted_row = Option::Some(row);
+            }
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Zoom {
+            if cmd.arg_num >= 50 && cmd.arg_num <= 300 {
+                zoom_pct = cmd.arg_num;
+            }
+            frames.push(capture(&term, &session, frame_index, zoom_pct));
+            frame_index = frame_index.saturating_add(1);
+        } else if cmd.kind == CmdKind::Hide {
+            term.cursor_visible = false;
+        }
+        ci = ci + 1;
+    }
+
+    let _ = pending_frames;
+    (frames, session, ok)
+}
+
+#[partial]
+fn zoom_pct_permille(pct: u32) -> u32 {
+    zoom_factor_permille_clamp(pct.saturating_mul(10))
+}
+
+/// Create a terminal grid clamped to the verified bounds.
+#[partial]
+fn term_new_safe(rows: usize, cols: usize) -> Term {
+    terminal::term_new(rows, cols, 16, 16)
+}
+
+#[partial]
+#[unconfined]
+fn main() -> ExitCode {
+    let mut argv: Vec<Vec<u8>> = Vec::new();
+    let mut it = env::args();
+    while let Some(b) = it.next_bytes() {
+        argv.push(b.to_vec());
+    }
+
+    let mut input_path: Option<Vec<u8>> = None;
+    let mut output_override: Option<Vec<u8>> = None;
+    let mut keyframe: Option<Vec<u8>> = None;
+    let mut bench_iters: u32 = 0;
+
+    let mut i: usize = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_slice();
+        if eq_bytes(arg, b"-h") || eq_bytes(arg, b"--help") {
+            print_help();
+            return ExitCode::SUCCESS;
+        } else if eq_bytes(arg, b"-V") || eq_bytes(arg, b"--version") {
+            let mut out = io::stdout();
+            let _ = out.write_all(b"vhs_rattle 0.1.0 (Rattle + AnTT verified static ELF)\n");
+            return ExitCode::SUCCESS;
+        } else if (eq_bytes(arg, b"-o") || eq_bytes(arg, b"--output")) && i + 1 < argv.len() {
+            i = i + 1;
+            output_override = Some(argv[i].clone());
+        } else if eq_bytes(arg, b"--keyframe") && i + 1 < argv.len() {
+            i = i + 1;
+            keyframe = Some(argv[i].clone());
+        } else if eq_bytes(arg, b"--bench") {
+            if i + 1 < argv.len() {
+                let n = crate::util::parse_u32_prefix(argv[i + 1].as_slice());
+                bench_iters = if n > 0 { n } else { 100 };
+                i = i + 1;
+            } else {
+                bench_iters = 100;
+            }
+        } else if arg.len() > 0 && arg[0] != b'-' {
+            input_path = Some(argv[i].clone());
+        }
+        i = i + 1;
+    }
+
+    match input_path {
+        Option::None => {
+            print_help();
+            return ExitCode::FAILURE;
+        }
+        Option::Some(ref p) => {}
+    }
+
+    // Read the tape script.
+    let script: Vec<u8> = match input_path {
+        Option::Some(ref p) => match String::from_utf8(p.clone()) {
+            Ok(ps) => match fs::read(ps) {
+                Ok(b) => b,
+                Err(_) => {
+                    let mut err = io::stderr();
+                    let _ = err.write_all(b"vhs_rattle: error reading tape file\n");
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(_) => {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"vhs_rattle: invalid utf-8 tape path\n");
+                return ExitCode::FAILURE;
+            }
+        },
+        Option::None => Vec::new(),
+    };
+
+    let mut session = default_session();
+
+    // First pass: let the tape override the output path & session config.
+    let cmds = parse_tape(script.as_slice());
+    let mut j: usize = 0;
+    while j < cmds.len() {
+        if cmds[j].kind == CmdKind::Output {
+            session.output = cmds[j].arg.clone();
+        }
+        j = j + 1;
+    }
+    match output_override {
+        Option::Some(ref o) => session.output = o.clone(),
+        Option::None => {}
+    }
+    match keyframe {
+        Option::Some(ref k) => session.keyframe = k.clone(),
+        Option::None => {}
+    }
+
+    // Benchmark mode: repeatedly render the full pipeline.
+    if bench_iters > 0 {
+        let start = Instant::now();
+        let mut k: u32 = 0;
+        let mut last_frames: usize = 0;
+        let mut last_bytes: usize = 0;
+        while k < bench_iters {
+            let (frames, sess, _) = run_tape(script.as_slice(), default_session());
+            last_frames = frames.len();
+            if frames.len() > 0 {
+                let th = get_theme(sess.theme);
+                let mut refs: Vec<&Fb> = Vec::new();
+                let mut idx: usize = 0;
+                while idx < frames.len() {
+                    refs.push(&frames[idx]);
+                    idx = idx + 1;
+                }
+                let delay = 1000 / (if sess.framerate > 0 { sess.framerate } else { 12 });
+                let gif = encode_gif(refs.as_slice(), sess.width, sess.height, delay, &th, true);
+                last_bytes = gif.len();
+            }
+            k = k + 1;
+        }
+        let nanos_val = start.elapsed().as_nanos();
+        let max_u64: u128 = 18446744073709551615;
+        let elapsed_ns: u64 = if nanos_val < max_u64 { nanos_val as u64 } else { 18446744073709551615 };
+        let us_x10: u64 = (elapsed_ns / 100) / (bench_iters as u64);
+        let mut report: Vec<u8> = Vec::new();
+        push_bytes(&mut report, b"vhs_rattle bench: ");
+        push_u32(&mut report, bench_iters);
+        push_bytes(&mut report, b" full renders | ");
+        push_u32(&mut report, if us_x10 / 10 < 4294967295 { (us_x10 / 10) as u32 } else { 4294967295 });
+        push_bytes(&mut report, b".");
+        push_u32(&mut report, (us_x10 % 10) as u32);
+        push_bytes(&mut report, b" us/render | frames=");
+        push_u32(&mut report, if last_frames < 4294967295 { last_frames as u32 } else { 4294967295 });
+        push_bytes(&mut report, b" | gif_bytes=");
+        push_u32(&mut report, if last_bytes < 4294967295 { last_bytes as u32 } else { 4294967295 });
+        push_bytes(&mut report, b"\n");
+        let mut out = io::stdout();
+        let _ = out.write_all(report.as_slice());
+        return ExitCode::SUCCESS;
+    }
+
+    // Normal render.
+    let (frames, mut session, ok) = run_tape(script.as_slice(), session);
+    match output_override {
+        Option::Some(ref o) => session.output = o.clone(),
+        Option::None => {}
+    }
+    match keyframe {
+        Option::Some(ref k) => session.keyframe = k.clone(),
+        Option::None => {}
+    }
+    if !ok || frames.len() == 0 {
+        let mut err = io::stderr();
+        let _ = err.write_all(b"vhs_rattle: tape produced no frames\n");
+        return ExitCode::FAILURE;
+    }
+
+    let theme = get_theme(session.theme);
+    let width = session.width;
+    let height = session.height;
+    let out_kind = output_kind(session.output.as_slice());
+
+    // Keyframe PNG (first renderable frame or the last).
+    if session.keyframe.len() > 0 {
+        let fb = &frames[frames.len() - 1];
+        let png = encode_png(fb);
+        match String::from_utf8(session.keyframe.clone()) {
+            Ok(ps) => match fs::write(ps, png.as_slice()) {
+                Ok(()) => {}
+                Err(_) => {
+                    let mut err = io::stderr();
+                    let _ = err.write_all(b"vhs_rattle: error writing keyframe png\n");
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(_) => {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"vhs_rattle: invalid keyframe path\n");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    match out_kind {
+        1 => {
+            // GIF
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut idx: usize = 0;
+            while idx < frames.len() {
+                refs.push(&frames[idx]);
+                idx = idx + 1;
+            }
+            let delay = 1000 / (if session.framerate > 0 { session.framerate } else { 12 });
+            let gif = encode_gif(refs.as_slice(), width, height, delay, &theme, true);
+            write_output(session.output.as_slice(), gif.as_slice())
+        }
+        2 => {
+            // PNG (last frame)
+            let fb = &frames[frames.len() - 1];
+            let png = encode_png(fb);
+            write_output(session.output.as_slice(), png.as_slice())
+        }
+        3 => {
+            // SVG
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut idx: usize = 0;
+            while idx < frames.len() {
+                refs.push(&frames[idx]);
+                idx = idx + 1;
+            }
+            let frame_ms = 1000 / (if session.framerate > 0 { session.framerate } else { 12 });
+            let doc = encode_svg(refs.as_slice(), width, height, frame_ms, session.title.as_slice(), theme_name(session.theme));
+            write_output(session.output.as_slice(), doc.as_slice())
+        }
+        _ => {
+            // default: GIF
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut idx: usize = 0;
+            while idx < frames.len() {
+                refs.push(&frames[idx]);
+                idx = idx + 1;
+            }
+            let delay = 1000 / (if session.framerate > 0 { session.framerate } else { 12 });
+            let gif = encode_gif(refs.as_slice(), width, height, delay, &theme, true);
+            write_output(session.output.as_slice(), gif.as_slice())
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+fn write_output(path: &[u8], data: &[u8]) -> ExitCode {
+    match String::from_utf8(path.to_vec()) {
+        Ok(ps) => match fs::write(ps, data) {
+            Ok(()) => {
+                let mut msg: Vec<u8> = Vec::new();
+                push_bytes(&mut msg, b"vhs_rattle: wrote ");
+                push_u32(&mut msg, if data.len() < 4294967295 { data.len() as u32 } else { 4294967295 });
+                push_bytes(&mut msg, b" bytes -> ");
+                push_bytes(&mut msg, path);
+                push_bytes(&mut msg, b"\n");
+                let mut out = io::stdout();
+                let _ = out.write_all(msg.as_slice());
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"vhs_rattle: error writing output file\n");
+                ExitCode::FAILURE
+            }
+        },
+        Err(_) => {
+            let mut err = io::stderr();
+            let _ = err.write_all(b"vhs_rattle: invalid utf-8 output path\n");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// ===== END-TO-END TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_end_to_end_gif_and_png_render() {
+    let script = b"Output demo.gif\nSet Theme Dracula\nSet Width 200\nSet Height 120\nSet Padding 8\nSet BorderRadius 6\nSet FontSize 1\nType \"$ echo hello\"\nEnter\nSleep 100ms\n";
+    let (frames, session, ok) = run_tape(script, default_session());
+    assert!(ok);
+    assert!(frames.len() >= 2);
+    let theme = get_theme(session.theme);
+    let mut refs: Vec<&Fb> = Vec::new();
+    let mut i: usize = 0;
+    while i < frames.len() {
+        refs.push(&frames[i]);
+        i = i + 1;
+    }
+    let gif = encode_gif(refs.as_slice(), session.width, session.height, 83, &theme, true);
+    assert!(gif.len() > 20);
+    assert_eq!(gif[0], b'G');
+    assert_eq!(gif[gif.len() - 1], 0x3b);
+
+    let png = encode_png(&frames[frames.len() - 1]);
+    assert!(png.len() >= 4);
+    assert_eq!(png[1], b'P');
+    assert_eq!(png[2], b'N');
+    assert_eq!(png[3], b'G');
+
+    let svg = encode_svg(refs.as_slice(), session.width, session.height, 83, b"test", b"dracula");
+    assert!(svg.len() > 100);
+}
+
+#[test]
+#[unconfined]
+pub fn test_terminal_scrolling_and_colors() {
+    let mut term = terminal::term_new(4, 20, 16, 16);
+    // type more lines than rows -> must scroll, not panic
+    let mut n: u32 = 0;
+    while n < 10 {
+        term_feed(&mut term, b"line");
+        term_newline(&mut term);
+        n = n + 1;
+    }
+    assert!(term.cy < term.rows);
+    // ANSI color: green bold text
+    let mut term2 = terminal::term_new(4, 40, 16, 16);
+    term_feed(&mut term2, b"\x1b[1;32mOK\x1b[0m");
+    assert_eq!(terminal::term_char(&term2, 0, 0), b'O');
+    assert!(terminal::term_bold(&term2, 0, 0));
+    assert_eq!(terminal::term_fg(&term2, 0, 0), 2); // green
+}

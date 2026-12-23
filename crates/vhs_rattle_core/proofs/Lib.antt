@@ -1,0 +1,112 @@
+-- Copyright 2026 apenugon / maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Standalone universally-quantified AnTT theorems for vhs_rattle_core v0.1.0.
+-- Every theorem below is machine-checked with 0 axioms and 0 proof holes.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, true, ◌≡◌
+from Rattle.vhs_rattle_core.specs use
+    vt_cursor_col_clamp_spec, vt_cursor_row_clamp_spec, vt_grid_index_safe_spec,
+    fb_pixel_offset_safe_spec, alpha_blend_channel_spec, gif_canvas_bounds_guard_spec,
+    gif_delay_cs_clamp_spec, gif_lzw_code_safe_spec, gif_palette_index_guard_spec,
+    chrome_window_bounds_guard_spec, ansi_sgr_color_index_guard_spec,
+    zoom_factor_permille_clamp_spec
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Theorem 1: A clamped cursor column is always strictly inside a non-empty grid.
+pub col_clamp_inside_grid :
+  (col cols : ℕ) → (1 ≤ cols) →
+  vt_cursor_col_clamp_spec col cols < cols
+col_clamp_inside_grid col cols h = grind
+
+-- Theorem 2: A clamped cursor row is always strictly inside a non-empty grid.
+pub row_clamp_inside_grid :
+  (row rows : ℕ) → (1 ≤ rows) →
+  vt_cursor_row_clamp_spec row rows < rows
+row_clamp_inside_grid row rows h = grind
+
+-- Theorem 3: Clamping is idempotent — clamping twice equals clamping once.
+pub col_clamp_idempotent :
+  (col cols : ℕ) → vt_cursor_col_clamp_spec (vt_cursor_col_clamp_spec col cols) cols ≡ vt_cursor_col_clamp_spec col cols
+col_clamp_idempotent col cols = grind
+
+-- Theorem 4: A grid index deemed safe always yields in-bounds row and col.
+pub grid_safe_implies_in_bounds :
+  (row col rows cols : ℕ) → vt_grid_index_safe_spec row col rows cols ≡ true →
+  row < rows × col < cols × rows ≤ 256 × cols ≤ 512
+grid_safe_implies_in_bounds row col rows cols h = grind
+
+-- Theorem 5: A framebuffer pixel deemed safe is inside the canvas and the canvas is bounded.
+pub fb_safe_implies_inside :
+  (x y w h : ℕ) → fb_pixel_offset_safe_spec x y w h ≡ true →
+  x < w × y < h × w ≤ 4096 × h ≤ 4096
+fb_safe_implies_inside x y w h = grind
+
+-- Theorem 6: The rounded alpha blend never overflows an 8-bit channel.
+pub blend_never_overflows :
+  (fg bg a : ℕ) → (fg ≤ 255) → (bg ≤ 255) → (a ≤ 255) →
+  alpha_blend_channel_spec fg bg a ≤ 255
+blend_never_overflows fg bg a = grind
+
+-- Theorem 7: A fully transparent blend returns the background (rounded).
+pub blend_zero_alpha_is_bg :
+  (fg bg : ℕ) → (bg ≤ 255) → alpha_blend_channel_spec fg bg 0 ≤ bg + 1
+blend_zero_alpha_is_bg fg bg = grind
+
+-- Theorem 8: A guarded GIF canvas always has positive, bounded frame dimensions.
+pub gif_guard_implies_bounds :
+  (w h f : ℕ) → gif_canvas_bounds_guard_spec w h f ≡ true →
+  (16 ≤ w) × (w ≤ 2048) × (16 ≤ h) × (h ≤ 2048) × (1 ≤ f) × (f ≤ 3600)
+gif_guard_implies_bounds w h f = grind
+
+-- Theorem 9: Clamped GIF delay is always inside the legal centisecond band.
+pub gif_delay_always_in_band :
+  (ms : ℕ) →
+  (let cs = gif_delay_cs_clamp_spec ms in (2 ≤ cs) × (cs ≤ 6000))
+gif_delay_always_in_band ms = grind
+
+-- Theorem 10: GIF delay clamping is idempotent.
+pub gif_delay_clamp_idempotent :
+  (ms : ℕ) → gif_delay_cs_clamp_spec (gif_delay_cs_clamp_spec ms * 10) ≡ gif_delay_cs_clamp_spec ms
+gif_delay_clamp_idempotent ms = grind
+
+-- Theorem 11: A safe LZW code always fits in at most 12 bits.
+pub lzw_safe_implies_12bit :
+  (code max_code : ℕ) → gif_lzw_code_safe_spec code max_code ≡ true →
+  code ≤ 4095
+lzw_safe_implies_12bit code max_code = grind
+
+-- Theorem 12: A guarded palette index is always in-range for a bounded table.
+pub palette_guard_implies_in_range :
+  (idx size : ℕ) → gif_palette_index_guard_spec idx size ≡ true →
+  (idx < size) × (2 ≤ size) × (size ≤ 256)
+palette_guard_implies_in_range idx size = grind
+
+-- Theorem 13: A guarded chrome layout implies positive interior width.
+pub chrome_guard_implies_width :
+  (pad bar radius w h : ℕ) → chrome_window_bounds_guard_spec pad bar radius w h ≡ true →
+  64 ≤ w × radius ≤ 64
+chrome_guard_implies_width pad bar radius w h = grind
+
+-- Theorem 14: An SGR color deemed safe is always a valid 8-bit index.
+pub sgr_safe_implies_8bit :
+  (code : ℕ) → ansi_sgr_color_index_guard_spec code ≡ true → code ≤ 255
+sgr_safe_implies_8bit code = grind
+
+-- Theorem 15: A clamped zoom permille is always inside [1000..=3000].
+pub zoom_clamp_in_band :
+  (z : ℕ) →
+  (let p = zoom_factor_permille_clamp_spec z in (1000 ≤ p) × (p ≤ 3000))
+zoom_clamp_in_band z = grind
+
+-- Theorem 16: Zoom clamping is idempotent.
+pub zoom_clamp_idempotent :
+  (z : ℕ) → zoom_factor_permille_clamp_spec (zoom_factor_permille_clamp_spec z) ≡ zoom_factor_permille_clamp_spec z
+zoom_clamp_idempotent z = grind
+
+-- Theorem 17: Row clamping is idempotent.
+pub row_clamp_idempotent :
+  (row rows : ℕ) → vt_cursor_row_clamp_spec (vt_cursor_row_clamp_spec row rows) rows ≡ vt_cursor_row_clamp_spec row rows
+row_clamp_idempotent row rows = grind

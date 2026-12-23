@@ -1,0 +1,255 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified (`full_spec`)** core for `vhs-rattle`:
+//! the zero-Chromium scripted terminal & CLI demo compositor.
+//!
+//! Proves VT100 grid cursor clamping, framebuffer pixel-offset bounds, RGBA
+//! channel blend saturation, GIF canvas budget guards, GIF delay clamping,
+//! LZW code-width safety, palette indexing, window-chrome bounds, SGR color
+//! indices, and zoom-factor clamping — with zero axioms and zero proof holes.
+
+#![targets("x86_64-linux")]
+
+ghost {
+    from Rattle.vhs_rattle_core.specs use
+        vt_cursor_col_clamp_spec, vt_cursor_row_clamp_spec, vt_grid_index_safe_spec,
+        fb_pixel_offset_safe_spec, alpha_blend_channel_spec, gif_canvas_bounds_guard_spec,
+        gif_delay_cs_clamp_spec, gif_lzw_code_safe_spec, gif_palette_index_guard_spec,
+        chrome_window_bounds_guard_spec, ansi_sgr_color_index_guard_spec,
+        zoom_factor_permille_clamp_spec
+};
+
+// 1. Clamp a VT100 cursor column into the visible grid [0..cols-1].
+#[total]
+pub fn vt_cursor_col_clamp(col: u32, cols: u32) -> u32
+    requires { cols ≥ 1 }
+    ensures { result ≡ vt_cursor_col_clamp_spec col cols }
+{
+    if cols - 1 < col {
+        cols - 1
+    } else {
+        col
+    }
+}
+
+// 2. Clamp a VT100 cursor row into the visible grid [0..rows-1].
+#[total]
+pub fn vt_cursor_row_clamp(row: u32, rows: u32) -> u32
+    requires { rows ≥ 1 }
+    ensures { result ≡ vt_cursor_row_clamp_spec row rows }
+{
+    if rows - 1 < row {
+        rows - 1
+    } else {
+        row
+    }
+}
+
+// 3. True iff a VT100 cell (row, col) indexes inside a bounded terminal grid.
+#[total]
+pub fn vt_grid_index_safe(row: u32, col: u32, rows: u32, cols: u32) -> bool
+    ensures { result ≡ vt_grid_index_safe_spec row col rows cols }
+{
+    row < rows && col < cols && rows <= 256 && cols <= 512
+}
+
+// 4. True iff pixel (x, y) fits inside an RGBA framebuffer of bounded size.
+#[total]
+pub fn fb_pixel_offset_safe(x: u32, y: u32, width: u32, height: u32) -> bool
+    ensures { result ≡ fb_pixel_offset_safe_spec x y width height }
+{
+    x < width && y < height && width <= 4096 && height <= 4096
+}
+
+// 5. Exact 8-bit-per-channel alpha blend (rounded, no overflow past 255).
+#[total]
+pub fn alpha_blend_channel(fg: u32, bg: u32, alpha: u32) -> u32
+    requires { 255 ≥ fg }
+    requires { 255 ≥ bg }
+    requires { 255 ≥ alpha }
+    ensures { result ≡ alpha_blend_channel_spec fg bg alpha }
+    ensures { result ≤ 255 }
+{
+    (fg * alpha + bg * (255 - alpha) + 127) / 255
+}
+
+// 6. True iff GIF canvas + frame budget is inside the encoder's memory limit.
+#[total]
+pub fn gif_canvas_bounds_guard(width: u32, height: u32, frames: u32) -> bool
+    ensures { result ≡ gif_canvas_bounds_guard_spec width height frames }
+{
+    width >= 16 && width <= 2048
+        && height >= 16 && height <= 2048
+        && frames >= 1 && frames <= 3600
+}
+
+// 7. Clamp a GIF frame delay given in milliseconds into centiseconds [2..=6000].
+#[total]
+pub fn gif_delay_cs_clamp(ms: u32) -> u32
+    ensures { result ≡ gif_delay_cs_clamp_spec ms }
+{
+    let cs = ms / 10;
+    if cs < 2 {
+        2
+    } else if cs > 6000 {
+        6000
+    } else {
+        cs
+    }
+}
+
+// 8. True iff an LZW code is emittable at the current code width (<= 12 bits).
+#[total]
+pub fn gif_lzw_code_safe(code: u32, max_code: u32) -> bool
+    ensures { result ≡ gif_lzw_code_safe_spec code max_code }
+{
+    code <= max_code && max_code <= 4095
+}
+
+// 9. True iff a GIF palette index addresses the (bounded) global color table.
+#[total]
+pub fn gif_palette_index_guard(idx: u32, palette_size: u32) -> bool
+    ensures { result ≡ gif_palette_index_guard_spec idx palette_size }
+{
+    idx < palette_size && palette_size >= 2 && palette_size <= 256
+}
+
+// 10. True iff window chrome (padding + title bar + radius) fits the canvas.
+#[total]
+pub fn chrome_window_bounds_guard(pad: u32, bar_h: u32, radius: u32, width: u32, height: u32) -> bool
+    requires { pad ≤ 1024 }
+    requires { bar_h ≤ 1024 }
+    requires { radius ≤ 1024 }
+    requires { width ≤ 8192 }
+    requires { height ≤ 8192 }
+    ensures { result ≡ chrome_window_bounds_guard_spec pad bar_h radius width height }
+{
+    pad * 2 + 64 <= width && pad * 2 + bar_h + 48 <= height && radius <= 64
+}
+
+// 11. True iff an SGR foreground color index is a valid 256-color palette slot.
+#[total]
+pub fn ansi_sgr_color_index_guard(code: u32) -> bool
+    ensures { result ≡ ansi_sgr_color_index_guard_spec code }
+{
+    code <= 255
+}
+
+// 12. Clamp a zoom factor expressed in permille into [1000..=3000] (1.0x..3.0x).
+#[total]
+pub fn zoom_factor_permille_clamp(z: u32) -> u32
+    ensures { result ≡ zoom_factor_permille_clamp_spec z }
+{
+    if z < 1000 {
+        1000
+    } else if z > 3000 {
+        3000
+    } else {
+        z
+    }
+}
+
+// ===== CONFORMANCE TESTS (with negative boundary vectors) =====
+
+#[test]
+#[unconfined]
+pub fn test_cursor_clamps_strictly_inside_grid() {
+    assert_eq!(vt_cursor_col_clamp(0, 80), 0);
+    assert_eq!(vt_cursor_col_clamp(79, 80), 79);
+    assert_eq!(vt_cursor_col_clamp(80, 80), 79);   // past-the-edge wraps to last col
+    assert_eq!(vt_cursor_col_clamp(1_000_000, 80), 79);
+    assert_eq!(vt_cursor_col_clamp(3, 1), 0);      // degenerate 1-col grid
+    assert_eq!(vt_cursor_row_clamp(23, 24), 23);
+    assert_eq!(vt_cursor_row_clamp(24, 24), 23);   // overflow row clamped
+    assert_eq!(vt_cursor_row_clamp(999_999, 24), 23);
+    assert_eq!(vt_cursor_row_clamp(1, 1), 0);
+}
+
+#[test]
+#[unconfined]
+pub fn test_grid_index_bounds() {
+    assert!(vt_grid_index_safe(0, 0, 24, 80));
+    assert!(vt_grid_index_safe(23, 79, 24, 80));
+    assert!(!vt_grid_index_safe(24, 0, 24, 80));   // row == rows
+    assert!(!vt_grid_index_safe(0, 80, 24, 80));   // col == cols
+    assert!(!vt_grid_index_safe(0, 0, 257, 80));   // rows over 256
+    assert!(!vt_grid_index_safe(0, 0, 24, 513));   // cols over 512
+    assert!(!vt_grid_index_safe(1, 2, 0, 0));      // empty grid
+}
+
+#[test]
+#[unconfined]
+pub fn test_framebuffer_pixel_bounds() {
+    assert!(fb_pixel_offset_safe(0, 0, 840, 500));
+    assert!(fb_pixel_offset_safe(839, 499, 840, 500));
+    assert!(!fb_pixel_offset_safe(840, 0, 840, 500));
+    assert!(!fb_pixel_offset_safe(0, 500, 840, 500));
+    assert!(!fb_pixel_offset_safe(0, 0, 4097, 100)); // width over 4096
+    assert!(!fb_pixel_offset_safe(0, 0, 100, 4097)); // height over 4096
+}
+
+#[test]
+#[unconfined]
+pub fn test_alpha_blend_saturation_and_identity() {
+    assert_eq!(alpha_blend_channel(255, 255, 255), 255);  // max stays max
+    assert_eq!(alpha_blend_channel(0, 0, 0), 0);
+    assert_eq!(alpha_blend_channel(200, 100, 255), 200);  // opaque fg wins
+    assert_eq!(alpha_blend_channel(200, 100, 0), 100);    // transparent fg loses
+    assert_eq!(alpha_blend_channel(255, 0, 128), 128);    // (255*128 + 0 + 127)/255
+    assert!(alpha_blend_channel(255, 255, 254) <= 255);
+}
+
+#[test]
+#[unconfined]
+pub fn test_gif_canvas_guard_rejects_extremes() {
+    assert!(gif_canvas_bounds_guard(840, 500, 120));
+    assert!(gif_canvas_bounds_guard(16, 16, 1));      // minimum corner
+    assert!(gif_canvas_bounds_guard(2048, 2048, 3600)); // maximum corner
+    assert!(!gif_canvas_bounds_guard(15, 500, 120));  // width below 16
+    assert!(!gif_canvas_bounds_guard(2049, 500, 120)); // width over 2048
+    assert!(!gif_canvas_bounds_guard(840, 2049, 120));
+    assert!(!gif_canvas_bounds_guard(840, 500, 0));   // no frames
+    assert!(!gif_canvas_bounds_guard(840, 500, 3601)); // frames over 3600
+}
+
+#[test]
+#[unconfined]
+pub fn test_gif_delay_clamp_band_edges() {
+    assert_eq!(gif_delay_cs_clamp(0), 2);      // 0 ms -> 2 cs minimum
+    assert_eq!(gif_delay_cs_clamp(19), 2);     // 1.9 cs rounds into floor < 2 -> clamp
+    assert_eq!(gif_delay_cs_clamp(20), 2);     // exact 2 cs
+    assert_eq!(gif_delay_cs_clamp(150), 15);
+    assert_eq!(gif_delay_cs_clamp(60_000), 6000); // exact max
+    assert_eq!(gif_delay_cs_clamp(60_001), 6000); // clamped
+    assert_eq!(gif_delay_cs_clamp(u32::MAX), 6000);
+}
+
+#[test]
+#[unconfined]
+pub fn test_lzw_and_palette_index_guards() {
+    assert!(gif_lzw_code_safe(4094, 4095));
+    assert!(!gif_lzw_code_safe(4096, 4095));  // code exceeds width
+    assert!(!gif_lzw_code_safe(0, 4096));     // max code over 12 bits
+    assert!(gif_palette_index_guard(255, 256));
+    assert!(!gif_palette_index_guard(256, 256));
+    assert!(!gif_palette_index_guard(0, 1));  // palette too small
+    assert!(!gif_palette_index_guard(0, 257)); // palette too large
+}
+
+#[test]
+#[unconfined]
+pub fn test_chrome_bounds_and_color_and_zoom() {
+    assert!(chrome_window_bounds_guard(20, 36, 12, 840, 500));
+    assert!(!chrome_window_bounds_guard(400, 36, 12, 840, 500)); // pad too wide
+    assert!(!chrome_window_bounds_guard(20, 460, 12, 840, 500)); // bar too tall
+    assert!(!chrome_window_bounds_guard(20, 36, 65, 840, 500));  // radius over 64
+    assert!(ansi_sgr_color_index_guard(255));
+    assert!(!ansi_sgr_color_index_guard(256));
+    assert_eq!(zoom_factor_permille_clamp(0), 1000);
+    assert_eq!(zoom_factor_permille_clamp(500), 1000);
+    assert_eq!(zoom_factor_permille_clamp(1500), 1500);
+    assert_eq!(zoom_factor_permille_clamp(3000), 3000);
+    assert_eq!(zoom_factor_permille_clamp(3001), 3000);
+    assert_eq!(zoom_factor_permille_clamp(u32::MAX), 3000);
+}

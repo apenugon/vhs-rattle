@@ -1,0 +1,17 @@
+[package]
+name = "vhs_rattle"
+version = "0.1.0"
+edition = "2026"
+kind = "bin"
+o3 = true
+description = "Zero-Chromium, zero-ffmpeg, formally verified scripted terminal & CLI demo compositor (Charm vhs .tape-compatible) in one static Rattle binary: pure Rattle GIF89a/LZW, PNG, and animated SVG encoders, 8x16 bitmap font, VT100 grid emulator."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/vhs-rattle"
+keywords = ["vhs", "tape", "terminal", "gif", "demo", "verified"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+vhs_rattle_core = "0.1.0"
