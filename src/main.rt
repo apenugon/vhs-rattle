@@ -1,7 +1,7 @@
 // Copyright 2026 apenugon / maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `vhs_rattle` 0.1.0 — Zero-Chromium, zero-ffmpeg, formally verified
+//! `vhs_rattle` 0.1.1 — Zero-Chromium, zero-ffmpeg, formally verified
 //! scripted terminal & CLI demo compositor (Charm `vhs` `.tape`-compatible)
 //! in one static x86-64 ELF binary compiled by Anthropic's Rattle compiler
 //! and machine-checked by AnTT.
@@ -84,7 +84,7 @@ fn default_session() -> Session {
 #[partial]
 #[unconfined]
 fn print_help() {
-    let msg = b"vhs_rattle 0.1.0 - Zero-Chromium, zero-ffmpeg, formally verified .tape demo compositor (Rattle + AnTT)\n\n\\\nUSAGE:\n\\\n  vhs_rattle <script.tape> [-o OUTPUT.(gif|png|svg)] [--keyframe OUT.png] [--bench N]\n\n\\\nEXAMPLES:\n\\\n  vhs_rattle examples/maraca_demo.tape\n\\\n  vhs_rattle demo.tape -o demo.svg\n\\\n  vhs_rattle demo.tape --keyframe frame.png\n\\\n  vhs_rattle demo.tape --bench 200\n\n\\\nTAPE DIRECTIVES:\n\\\n  Output <file> | Set Theme <dracula|tokyo-night|github-light|nord> | Set Width <px>\n\\\n  Set Height <px> | Set Padding <px> | Set BorderRadius <px> | Set WindowBar <Colorful|Rings|None>\n\\\n  Set Title \"...\" | Set FontSize <1|2> | Set Framerate <fps> | Set TypingSpeed <ms>\n\\\n  Type \"...\" | Enter | Sleep <ms|s> | OutputLine \"...\" | Clear | Highlight <row> | Zoom <pct>\n";
+    let msg = b"vhs_rattle 0.1.1 - Zero-Chromium, zero-ffmpeg, formally verified .tape demo compositor (Rattle + AnTT)\n\n\\\nUSAGE:\n\\\n  vhs_rattle <script.tape> [-o OUTPUT.(gif|png|svg)] [--keyframe OUT.png] [--bench N]\n\n\\\nEXAMPLES:\n\\\n  vhs_rattle examples/maraca_demo.tape\n\\\n  vhs_rattle demo.tape -o demo.svg\n\\\n  vhs_rattle demo.tape --keyframe frame.png\n\\\n  vhs_rattle demo.tape --bench 200\n\n\\\nTAPE DIRECTIVES:\n\\\n  Output <file> | Set Theme <dracula|tokyo-night|github-light|nord> | Set Width <px>\n\\\n  Set Height <px> | Set Padding <px> | Set BorderRadius <px> | Set WindowBar <Colorful|Rings|None>\n\\\n  Set Title \"...\" | Set FontSize <1|2> | Set Framerate <fps> | Set TypingSpeed <ms>\n\\\n  Type \"...\" | Enter | Sleep <ms|s> | OutputLine \"...\" | Clear | Highlight <row> | Zoom <pct>\n";
     let mut out = io::stdout();
     let _ = out.write_all(msg);
 }
@@ -265,7 +265,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         } else if eq_bytes(arg, b"-V") || eq_bytes(arg, b"--version") {
             let mut out = io::stdout();
-            let _ = out.write_all(b"vhs_rattle 0.1.0 (Rattle + AnTT verified static ELF)\n");
+            let _ = out.write_all(b"vhs_rattle 0.1.1 (Rattle + AnTT verified static ELF)\n");
             return ExitCode::SUCCESS;
         } else if (eq_bytes(arg, b"-o") || eq_bytes(arg, b"--output")) && i + 1 < argv.len() {
             i = i + 1;
