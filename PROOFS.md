@@ -1,6 +1,6 @@
 # Proof Scope & Verification Boundaries (`vhs-rattle`)
 
-This document states precisely **what is formally proved in AnTT**, **what is tested**, and **what is not proved** in `vhs-rattle` v0.1.0.
+This document states precisely **what is formally proved in AnTT**, **what is tested**, and **what is not proved** in `vhs-rattle` v0.2.0 (CLI + `--mcp` stdio server).
 
 ---
 
@@ -28,7 +28,7 @@ The 12 functionally specified and proved guards in [`crates/vhs_rattle_core/src/
 
 ## 2. Whole-Program Safety Proof (`src/*.rt` — Root Binary `vhs_rattle`, `memory_safe_io`)
 
-Verified on [`maraca.dev/#/seeds/vhs_rattle`](https://maraca.dev/#/seeds/vhs_rattle) (`memory_safe_io`, `14` tests passing, `0` axioms, `0` proof holes, `0` `unsafe` blocks, `17` `#[unconfined]` IO/CLI/test entrypoints). The root CLI executable (`vhs_rattle`, `263 KB` static x86-64 ELF) compiles with `require_proved = true`, statically proving:
+Verified on [`maraca.dev/#/seeds/vhs_rattle`](https://maraca.dev/#/seeds/vhs_rattle) (`memory_safe_io`, `15` tests passing including `mcp::test_vhs_mcp_protocol`, `0` axioms, `0` proof holes, `0` `unsafe` blocks). The root CLI + `--mcp` executable (`vhs_rattle`, static x86-64 ELF) compiles with `require_proved = true`, statically proving:
 
 - **Memory and bounds safety:** Every framebuffer write, terminal cell access, font glyph lookup, palette lookup, hash-table probe, and PNG/GIF/SVG buffer index is statically proved in-bounds.
 - **Arithmetic & cast safety:** Every integer addition, subtraction, multiplication, shift, division, and narrowing cast (`usize → u32`, `u64 → i32`, `u32 → u8`) is proved free of overflow/underflow/divide-by-zero across all reachable inputs.
@@ -37,11 +37,11 @@ Verified on [`maraca.dev/#/seeds/vhs_rattle`](https://maraca.dev/#/seeds/vhs_rat
 
 ## 3. What Is Tested (Not Formally Proved)
 
-The following end-to-end properties are validated by the 14 automated tests (`maraca test --locked`) and visual inspection of the rendered outputs in `docs/img/`, **not** by functional AnTT theorems:
+The following end-to-end properties are validated by the 15 automated tests (`maraca test --locked`), live JSON-RPC 2.0 `--mcp` smoke tests in CI, and visual inspection of the rendered outputs in `docs/img/`, **not** by functional AnTT theorems:
 
 - Full `.tape` grammar compatibility with every upstream Charm VHS directive
 - Visual typography aesthetics, color harmony, drop-shadow softness, and human readability of rendered PNGs/GIFs
 - Bit-level compliance of the GIF89a LZW stream and PNG zlib/CRC/Adler-32 framing against third-party decoders (validated by unit vectors including `CRC-32("123456789") = 0xCBF43926`, `Adler-32("Wikipedia") = 0x11E60398`, and decoding all 4 rendered PNGs/GIFs)
-- OS filesystem I/O (`fs::read`, `fs::write`) and CLI argument handling (`#[unconfined]` I/O boundary)
+- OS filesystem I/O (`fs::read`, `fs::write`), CLI argument handling, and JSON-RPC 2.0 stdio transport (`src/main.rt`, `src/mcp.rt`, `#[unconfined]` I/O boundary)
 
 All proofs hold under [Rattle's documented threat model](https://github.com/rattle-foundation/rattle/blob/main/rattle/docs/THREAT_MODEL.md).

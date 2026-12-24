@@ -1,7 +1,7 @@
 // Copyright 2026 apenugon / maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `vhs_rattle` 0.1.1 — Zero-Chromium, zero-ffmpeg, formally verified
+//! `vhs_rattle` 0.2.0 — Zero-Chromium, zero-ffmpeg, formally verified
 //! scripted terminal & CLI demo compositor (Charm `vhs` `.tape`-compatible)
 //! in one static x86-64 ELF binary compiled by Anthropic's Rattle compiler
 //! and machine-checked by AnTT.
@@ -14,6 +14,7 @@
 
 mod font8x16;
 mod gif;
+mod mcp;
 mod parser;
 mod png;
 mod render;
@@ -48,23 +49,23 @@ use crate::util::{
 
 /// Full session configuration derived from the tape.
 #[derive(Drop)]
-struct Session {
-    theme: ThemeKind,
-    width: usize,
-    height: usize,
-    pad: usize,
-    radius: usize,
-    window_bar: bool,
-    title: Vec<u8>,
-    font_size: u32,
-    framerate: u32,
-    typing_speed_ms: u32,
-    output: Vec<u8>,
-    keyframe: Vec<u8>,
+pub struct Session {
+    pub theme: ThemeKind,
+    pub width: usize,
+    pub height: usize,
+    pub pad: usize,
+    pub radius: usize,
+    pub window_bar: bool,
+    pub title: Vec<u8>,
+    pub font_size: u32,
+    pub framerate: u32,
+    pub typing_speed_ms: u32,
+    pub output: Vec<u8>,
+    pub keyframe: Vec<u8>,
 }
 
 #[partial]
-fn default_session() -> Session {
+pub fn default_session() -> Session {
     Session {
         theme: ThemeKind::Dracula,
         width: 840,
@@ -84,7 +85,7 @@ fn default_session() -> Session {
 #[partial]
 #[unconfined]
 fn print_help() {
-    let msg = b"vhs_rattle 0.1.1 - Zero-Chromium, zero-ffmpeg, formally verified .tape demo compositor (Rattle + AnTT)\n\n\\\nUSAGE:\n\\\n  vhs_rattle <script.tape> [-o OUTPUT.(gif|png|svg)] [--keyframe OUT.png] [--bench N]\n\n\\\nEXAMPLES:\n\\\n  vhs_rattle examples/maraca_demo.tape\n\\\n  vhs_rattle demo.tape -o demo.svg\n\\\n  vhs_rattle demo.tape --keyframe frame.png\n\\\n  vhs_rattle demo.tape --bench 200\n\n\\\nTAPE DIRECTIVES:\n\\\n  Output <file> | Set Theme <dracula|tokyo-night|github-light|nord> | Set Width <px>\n\\\n  Set Height <px> | Set Padding <px> | Set BorderRadius <px> | Set WindowBar <Colorful|Rings|None>\n\\\n  Set Title \"...\" | Set FontSize <1|2> | Set Framerate <fps> | Set TypingSpeed <ms>\n\\\n  Type \"...\" | Enter | Sleep <ms|s> | OutputLine \"...\" | Clear | Highlight <row> | Zoom <pct>\n";
+    let msg = b"vhs_rattle 0.2.0 - Zero-Chromium, zero-ffmpeg, formally verified .tape demo compositor + MCP server (Rattle + AnTT)\n\n\\\nUSAGE:\n\\\n  vhs_rattle <script.tape> [-o OUTPUT.(gif|png|svg)] [--keyframe OUT.png] [--bench N]\n\\\n  vhs_rattle --mcp\n\n\\\nEXAMPLES:\n\\\n  vhs_rattle examples/maraca_demo.tape\n\\\n  vhs_rattle demo.tape -o demo.svg\n\\\n  vhs_rattle demo.tape --keyframe frame.png\n\\\n  vhs_rattle demo.tape --bench 200\n\\\n  vhs_rattle --mcp\n\n\\\nTAPE DIRECTIVES:\n\\\n  Output <file> | Set Theme <dracula|tokyo-night|github-light|nord> | Set Width <px>\n\\\n  Set Height <px> | Set Padding <px> | Set BorderRadius <px> | Set WindowBar <Colorful|Rings|None>\n\\\n  Set Title \"...\" | Set FontSize <1|2> | Set Framerate <fps> | Set TypingSpeed <ms>\n\\\n  Type \"...\" | Enter | Sleep <ms|s> | OutputLine \"...\" | Clear | Highlight <row> | Zoom <pct>\n";
     let mut out = io::stdout();
     let _ = out.write_all(msg);
 }
@@ -92,7 +93,7 @@ fn print_help() {
 /// Run the tape: interpret commands against the terminal, collecting frames.
 /// Returns (frames, session, error_flag).
 #[partial]
-fn run_tape(script: &[u8], mut session: Session) -> (Vec<Fb>, Session, bool) {
+pub fn run_tape(script: &[u8], mut session: Session) -> (Vec<Fb>, Session, bool) {
     let font_scale = if session.font_size >= 2 { 2 } else { 1 };
 
     // Grid sized to fit the window content area at the chosen font scale.
@@ -265,8 +266,10 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         } else if eq_bytes(arg, b"-V") || eq_bytes(arg, b"--version") {
             let mut out = io::stdout();
-            let _ = out.write_all(b"vhs_rattle 0.1.1 (Rattle + AnTT verified static ELF)\n");
+            let _ = out.write_all(b"vhs_rattle 0.2.0 (Rattle + AnTT verified static ELF, MCP stdio)\n");
             return ExitCode::SUCCESS;
+        } else if eq_bytes(arg, b"--mcp") {
+            return mcp::run_mcp_stdio();
         } else if (eq_bytes(arg, b"-o") || eq_bytes(arg, b"--output")) && i + 1 < argv.len() {
             i = i + 1;
             output_override = Some(argv[i].clone());

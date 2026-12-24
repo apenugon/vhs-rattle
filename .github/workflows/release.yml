@@ -32,11 +32,12 @@ jobs:
           chmod +x vhs-rattle-x86_64-linux
           sha256sum vhs-rattle-x86_64-linux | tee SHA256SUMS.txt
 
-      - name: Smoke-test CLI
+      - name: Smoke-test CLI and --mcp stdio server
         run: |
           ./vhs-rattle-x86_64-linux --version
           ./vhs-rattle-x86_64-linux examples/demo_maraca.tape -o /tmp/demo.gif
           test -s /tmp/demo.gif
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./vhs-rattle-x86_64-linux --mcp | grep -q "render_tape"
 
       - name: Publish GitHub Release with build provenance
         if: startsWith(github.ref, 'refs/tags/v')
@@ -54,6 +55,6 @@ jobs:
             echo "- **Verification & Trust Boundary:** See [\`PROOFS.md\`](https://github.com/apenugon/vhs-rattle/blob/${TAG}/PROOFS.md)"
           } > release-notes.md
           gh release create "$TAG" vhs-rattle-x86_64-linux SHA256SUMS.txt \
-            --title "vhs-rattle ${TAG} — CI-Built Static ELF" \
+            --title "vhs-rattle ${TAG} — CI-Built Static ELF + MCP Server" \
             --notes-file release-notes.md \
             || gh release upload "$TAG" vhs-rattle-x86_64-linux SHA256SUMS.txt --clobber
