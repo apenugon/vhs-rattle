@@ -1,5 +1,7 @@
 # `vhs-rattle`
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apenugon-vhs-rattle-a0f1b62d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apenugon-vhs-rattle-a0f1b62d)
+
 **A zero-Chromium, zero-ffmpeg, formally verified `.tape` terminal demo compositor + native MCP server in one `309 KB` static binary.**
 
 `vhs-rattle` reads declarative [Charm VHS](https://github.com/charmbracelet/vhs)-style `.tape` scripts and renders studio-grade animated **GIF89a** demos, crisp **PNG** keyframes, and **SVG** outputs — with an embedded 8×16 bitmap font, macOS window chrome + soft drop shadows, 4 built-in themes (`dracula`, `tokyo-night`, `github-light`, `nord`), ANSI 16/256-color SGR highlighting, and a real O(1) hash-table LZW GIF encoder — written 100% in **Rattle** with an **AnTT-proved** core (`vhs_rattle_core`).
