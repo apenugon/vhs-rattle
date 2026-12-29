@@ -71,6 +71,8 @@ maraca build --locked
 
 ```bash
 maraca add vhs_rattle_core
+# or with upstream cargo-rattle (built-in maraca index):
+cargo rattle add vhs_rattle_core --index maraca
 # or with cargo-rattle:
 cargo-rattle add vhs_rattle_core --index https://maraca.dev/rattle-index/
 ```
