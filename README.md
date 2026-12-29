@@ -6,6 +6,9 @@
 
 No headless browser. No `ttyd`. No `ffmpeg`. No dynamic libraries (`ldd`: `statically linked`).
 
+[![Built with maraca](https://img.shields.io/badge/built%20with-maraca-f5b82e)](https://github.com/apenugon/maraca)
+[![maraca.dev vhs_rattle](https://img.shields.io/badge/maraca.dev-vhs__rattle-10b981)](https://maraca.dev/#/seeds/vhs_rattle)
+
 ---
 
 ## Visual Showcase (rendered directly by `vhs_rattle`)
